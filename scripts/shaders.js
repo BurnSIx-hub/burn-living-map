@@ -812,8 +812,11 @@ vec4 blaze(vec2 q, float d, float t, float seed, float reach) {
 // сносится наружу двумя сдвинутыми по фазе слоями, чтобы рисунок не растягивался.
 // Два слоя языков: длинные медленные и короткие быстрые поверх. Цвет — по жару.
 // Под огнём угли и обугленная земля, вокруг отсвет; дым и искры уходят по ветру.
+//
+// Костёр и пожар рисуют кадрами симуляции campfire.js и wildfire.js; тогда `uCamp` 1, и отсюда
+// остаётся только дым. Прежний огонь ниже — запасной: кадры не загрузились.
 const FIRE = COMMON + `
-uniform float uSpread;
+uniform float uSpread, uCamp;
 float maskAt(vec2 q) { return texture2D(uMask, (q * uGrid - uBounds.xy) / uBounds.zw).r; }
 float hash3(vec3 p) {
   p = fract(p * 0.1031);
@@ -937,15 +940,20 @@ float fireAt(vec2 p, float t) {
 void main() {
   vec2 p = vPos / uGrid;
   float t = uTime * uSpeed;
-  float f0 = fuel(p, t);
   vec2 W = windDir();
+  // Дым — под огнём, над землёй.
+  float wide = uRadius * 0.55 * uSpread;
+  // У пожара шлейф начинается у подветренного края.
+  float big = uCamp * smoothstep(0.4, 0.9, uSpread);
+  float sm = clamp(smoke(p, uCenter + W * uRadius * 0.75 * big, t, wide) * uSmoke * 0.95, 0.0, 0.88);
+  // Над костром дым светлый, над пожаром — тёмный.
+  vec4 o = vec4(mix(vec3(0.5, 0.5, 0.53), vec3(0.27, 0.26, 0.26), big) * sm, sm);
+  // Над самим пожаром дым редкий — не прячет фишек; густеет за краем, по ветру.
+  if (uCamp > 0.5) { gl_FragColor = o * (1.0 - 0.8 * big * smoothstep(0.2, 0.9, maskAt(p))) * (1.0 - uPass) * uStrength * keep(); return; }
+  float f0 = fuel(p, t);
   // Отсвет вокруг: топливо, взятое шире, мерцает.
   float near = max(f0, max(max(fuel(p + vec2(0.6, 0.0), t), fuel(p - vec2(0.6, 0.0), t)), max(fuel(p + vec2(0.0, 0.6), t), fuel(p - vec2(0.0, 0.6), t))) * 0.7);
   float flick = 0.82 + 0.18 * noise(vec2(t * 3.1, p.x * 0.3));
-  // Дым — под огнём, над землёй.
-  float wide = uRadius * 0.55 * uSpread;
-  float sm = clamp(smoke(p, uCenter, t, wide) * uSmoke * 0.95, 0.0, 0.88);
-  vec4 o = vec4(vec3(0.5, 0.5, 0.53) * sm, sm);
   // Обугленная земля и угли под пожаром. em — что светится само (для ночного прохода).
   float coal = fbm(p * 4.0 + vec2(0.0, t * 0.2));
   o = over(o, vec3(0.06, 0.04, 0.03), f0 * 0.45 * uSpread);
@@ -1224,5 +1232,5 @@ export const PARAMS = {
   fog: [{ key: "density", max: 2 }],
   neon: [{ key: "pulses", max: 2 }, { key: "seams", max: 2 }, { key: "neonColor", initial: 0, fixed: true, choices: ["cyan", "magenta", "amber"] }],
   rift: [{ key: "riftGlow", max: 2 }, { key: "riftCracks", max: 2 }, { key: "riftMotes", max: 2 }, { key: "riftColor", initial: 0, fixed: true, choices: ["violet", "cyan", "gold", "crimson"] }],
-  fire: [{ key: "flame", max: 2 }, { key: "smoke", max: 2 }, { key: "wind", max: 360, step: 5, initial: 210, fixed: true }, { key: "spread", max: 1, step: 0.05, initial: 0, fixed: true }]
+  fire: [{ key: "flame", max: 2 }, { key: "haze", max: 2 }, { key: "fireSparks", max: 2 }, { key: "hearth", initial: 0, fixed: true, choices: ["map", "own"] }, { key: "smoke", max: 2 }, { key: "wind", max: 360, step: 5, initial: 210, fixed: true }, { key: "spread", max: 1, step: 0.05, initial: 0, fixed: true }]
 };
