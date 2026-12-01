@@ -28,7 +28,7 @@ const CARDS = [
   { id: "lava", hint: "BLM.Effect.Hint", groups: { Heat: ["glow", "sparks"] } },
   { id: "swamp", hint: "BLM.Effect.Hint", groups: { Water: ["murk", "bubbles"] } },
   { id: "fog", hint: "BLM.Effect.Hint", groups: { Fog: ["density"] } },
-  { id: "fire", hint: "BLM.Effect.FireHint", groups: { Flame: ["flame", "spread"], Smoke: ["smoke", "wind"] } },
+  { id: "fire", hint: "BLM.Effect.FireHint", groups: { Flame: ["flame", "haze", "fireSparks", "hearth", "spread"], Smoke: ["smoke", "wind"] } },
   { id: "neon", hint: "BLM.Panel.DrawHint", groups: { Glow: ["pulses", "seams", "neonColor"] } },
   { id: "rift", hint: "BLM.Effect.RiftHint", groups: { Rift: ["riftGlow", "riftCracks", "riftMotes", "riftColor"] } },
   { id: "cut", hint: "BLM.Effect.CutHint", groups: {} }

@@ -18,6 +18,8 @@ import { registerScuppers, rebuildScuppers } from "./scupper.js";
 import { registerChimneys, rebuildChimneys } from "./chimneys.js";
 import { registerBoundless } from "./boundless.js";
 import { RIFT, riftUniforms, openness, riftApi } from "./rift.js";
+import { makeCampfire, lookCampfire, tickCampfire, dropCampfire, campfireFailed } from "./campfire.js";
+import { makeWildfire, lookWildfire, tickWildfire, wildfireFailed } from "./wildfire.js";
 import { takeSettings, openPanel, WildCanvasPanel } from "./panel.js";
 
 // 🔥 Wild Canvas. Область сцены с пометкой `flags.burn-living-map.effect`
@@ -206,7 +208,10 @@ function effectOf(region) {
 }
 
 function clear() {
-  for (const { mesh, glow, mask, cut } of zones.values()) {
+  for (const { mesh, glow, mask, cut, camp, wild, wide } of zones.values()) {
+    if (camp) dropCampfire(camp);
+    if (wild) dropCampfire(wild);
+    wide?.destroy(true);
     if (glow && !glow.destroyed) glow.destroy();
     if (!mesh.destroyed) mesh.destroy();
     mask.destroy(true);
@@ -293,9 +298,11 @@ function fallUniforms(region, flow) {
 
 /** Переложить ползунки в работающие шейдеры: без пересборки, можно хоть каждый кадр. */
 function refreshLooks() {
-  for (const { region, mesh, glow } of zones.values()) {
+  for (const { region, mesh, glow, camp, wild } of zones.values()) {
     if (mesh.destroyed) continue;
     const looks = looksOf(region);
+    if (camp) lookCampfire(camp, looks);
+    if (wild) lookWildfire(wild, looks);
     Object.assign(mesh.shader.uniforms, looks);
     if (glow && !glow.destroyed) Object.assign(glow.shader.uniforms, looks);
   }
@@ -328,6 +335,11 @@ function makeZone(region, effect, cuts) {
   const shader = PIXI.Shader.from(VERT, FRAG[effect], {
     ...looksOf(region),
     uSpeed: 1,
+    uCamp: 0,
+    // Явно: программа у обоих проходов одна, и без них после первой ночи меш рисовался
+    // вторым проходом и днём (у пожара пропадал дым, у лавы — всё, кроме свечения).
+    uPass: 0,
+    uNight: 0,
     uMask: mask,
     uCut: cut,
     uBounds: new Float32Array([b.x, b.y, b.width, b.height]),
@@ -362,7 +374,30 @@ function makeZone(region, effect, cuts) {
     glow.visible = false;
     canvas.environment.addChild(glow);
   }
-  return { region, effect, mesh, glow, mask, cut, clock: performance.now() / 1000 % 3600 };
+  const zone = { region, effect, mesh, glow, mask, cut, camp: null, wild: null, wide: null, clock: performance.now() / 1000 % 3600 };
+  if (effect === "fire") zone.hearth = { level, tri, bounds: b, raw, grid };
+  return zone;
+}
+
+/** «Пожар» до половины — костёр в середине области, дальше горит она вся. */
+const isWild = (zone) => zone.mesh.shader.uniforms.uSpread >= 0.5;
+
+/**
+ * Костёр (campfire.js) или пожар (wildfire.js) кадрами симуляции — что из них сейчас нужно.
+ * Кадры ещё грузятся — `null`, разгорится, как будут. Не загрузились — рисует прежний шейдер.
+ */
+function kindle(zone) {
+  const wild = isWild(zone);
+  if (wild ? zone.wild || wildfireFailed() : zone.camp || campfireFailed()) return;
+  if (zone.waiting === wild) return;
+  zone.waiting = wild;
+  const { level, tri, bounds, raw, grid } = zone.hearth;
+  const opts = { level, tri, cut: zone.cut, mask: zone.mask, bounds, raw, center: raw.center, radius: Math.min(raw.width, raw.height) / grid / 2, grid, looks: looksOf(zone.region) };
+  const again = () => { zone.waiting = null; };
+  if (wild) {
+    zone.wide ??= drawMask(tri, bounds, grid, 0.95);
+    zone.wild = makeWildfire(zone.region, { ...opts, wide: zone.wide }, again);
+  } else zone.camp = makeCampfire(zone.region, opts, again);
 }
 
 /** Эффекты, что светятся сами. */
@@ -502,6 +537,18 @@ function tick() {
       u.uNight = night;
       if (zone.effect === RIFT) u.uOpen = mesh.shader.uniforms.uOpen;
       glow.visible = mesh.visible && night > 0.02;
+    }
+    if (zone.effect === "fire") {
+      const wild = isWild(zone), own = wild ? !wildfireFailed() : !campfireFailed();
+      // Кадры ещё грузятся — пока один дым, без прежнего огня.
+      mesh.shader.uniforms.uCamp = own ? 1 : 0;
+      if (glow && !glow.destroyed) {
+        glow.shader.uniforms.uCamp = own ? 1 : 0;
+        if (own) glow.visible = false;
+      }
+      if (own) kindle(zone);
+      if (zone.camp) tickCampfire(zone.camp, zone.clock, mesh.visible && own && !wild, night);
+      if (zone.wild) tickWildfire(zone.wild, zone.clock, mesh.visible && own && wild, night);
     }
   }
 }
