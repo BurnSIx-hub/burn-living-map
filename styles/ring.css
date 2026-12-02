@@ -1,0 +1,63 @@
+/* Кольцо погоды и времени суток (scripts/ring.js). Цвета — переменные `--control-*` ядра:
+   они объявлены на `.placeable-hud`, поэтому светлая тема работает сама. Шрифты свои:
+   у Signika ядра нет кириллицы. DSEG7 и Alegreya — SIL OFL 1.1, лицензии в licenses/. */
+@font-face {
+  font-family: "WC DSEG7";
+  src: url("../assets/fonts/DSEG7Classic-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "WC Alegreya";
+  src: url("../assets/fonts/Alegreya.ttf") format("truetype");
+  font-weight: 400 900;
+  font-display: swap;
+}
+
+#blm-ring {
+  --blm-ring-text: "WC Alegreya", "Alegreya", serif;
+  position: fixed;
+  left: var(--x);
+  top: var(--y);
+  width: 0;
+  height: 0;
+  z-index: 60;
+  font-family: var(--blm-ring-text);
+  user-select: none;
+}
+#blm-ring svg { position: absolute; left: -300px; top: -300px; width: 600px; height: 600px; overflow: visible; pointer-events: none; }
+#blm-ring .sec { fill: var(--control-bg-color); stroke: var(--control-border-color); stroke-width: 1; pointer-events: auto; cursor: pointer; }
+#blm-ring .sec:hover, #blm-ring .sec.hover { fill: var(--control-hover-bg-color); stroke: var(--control-hover-border-color); }
+#blm-ring .sec.active { stroke: var(--control-active-border-color); stroke-width: 2; }
+#blm-ring .ring { transition: opacity .25s; }
+#blm-ring.dragging .ring { opacity: .15; }
+#blm-ring .dial { fill: var(--color-cool-5-90); stroke: var(--control-border-color); stroke-width: 1; pointer-events: auto; cursor: grab; }
+#blm-ring.dragging .dial { cursor: grabbing; }
+body.theme-light #blm-ring .dial { fill: rgba(255, 255, 255, .88); }
+#blm-ring .tick { stroke: var(--control-icon-color); stroke-width: 1; opacity: .5; }
+#blm-ring .tick.big { stroke-width: 2; opacity: .9; }
+#blm-ring .num { fill: var(--control-icon-color); font: 600 17px var(--blm-ring-text); text-anchor: middle; opacity: .9; }
+#blm-ring .seam { stroke: var(--control-icon-color); stroke-width: 1.5; }
+#blm-ring .track { fill: none; stroke: var(--control-border-color); stroke-width: 6; stroke-linecap: round; }
+#blm-ring .fill { fill: none; stroke: var(--color-warm-2); stroke-width: 6; stroke-linecap: round; }
+#blm-ring .hand { fill: var(--color-warm-2); stroke: var(--color-light-1); stroke-width: 1.5; stroke-linejoin: round; }
+#blm-ring .digits { fill: var(--control-hover-icon-color); font: 700 34px "WC DSEG7", monospace; text-anchor: middle; }
+#blm-ring .ampm { fill: var(--control-hover-icon-color); font: 700 16px var(--blm-ring-text); text-anchor: middle; letter-spacing: 1.5px; opacity: .85; }
+#blm-ring .pct { fill: var(--control-hover-icon-color); font: 700 24px var(--blm-ring-text); text-anchor: start; }
+#blm-ring .sub-t { fill: var(--control-icon-color); font: 600 17px var(--blm-ring-text); text-anchor: middle; }
+#blm-ring .ico, #blm-ring .glyph { font-family: var(--font-awesome); font-weight: 900; font-style: normal; line-height: 1; }
+#blm-ring .ico {
+  position: absolute; width: 44px; height: 44px; margin: -22px 0 0 -22px; padding: 0;
+  display: grid; place-items: center; font-size: var(--font-size-24); color: var(--control-icon-color); cursor: pointer;
+}
+/* Стиль кнопок ядра рисует подложку и рамку — у значков кольца их нет. */
+#blm-ring .ico, #blm-ring .ico:hover, #blm-ring .ico:focus, #blm-ring .ico.active {
+  background: none !important; border: 0 !important; box-shadow: none !important; outline: none !important;
+}
+#blm-ring .ico:hover { color: var(--control-hover-icon-color); }
+#blm-ring .ico.active { color: var(--control-active-icon-color); }
+#blm-ring .glyph {
+  position: absolute; width: 20px; height: 20px; margin: -10px 0 0 -10px;
+  display: grid; place-items: center; color: var(--control-icon-color); font-size: 15px; pointer-events: none;
+}
+#tooltip.blm-ring-tip { font-family: "WC Alegreya", "Alegreya", serif; font-size: var(--font-size-16); }

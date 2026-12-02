@@ -4,6 +4,7 @@ import { registerParticles, rebuildParticles } from "./particles.js";
 import { registerAmbience, rebuildAmbience, soundField, sounding } from "./ambience.js";
 import { rebuildClouds } from "./clouds.js";
 import { registerWeather, rebuildWeather, driftSheet } from "./weather.js";
+import { registerRing, openRing, closeRing } from "./ring.js";
 import { registerBurrows, drawBurrows, clearBurrows } from "./burrow.js";
 import { registerSteps, surfaceUnder } from "./steps.js";
 import { registerBlaze, rebuildBlaze, heatOf } from "./blaze.js";
@@ -112,6 +113,8 @@ Hooks.once("init", () => {
   registerChimneys();
   // Мир Boundless: его кроны и дома — свои меши, не тайлы (см. boundless.js).
   registerBoundless();
+  // Кольцо погоды и времени суток под курсором, клавиша Мастера (см. ring.js).
+  registerRing();
   for (const hook of ["createTile", "updateTile", "deleteTile"]) {
     Hooks.on(hook, (doc) => { if (doc.parent === canvas.scene && (heatOf(doc) > 0 || hook !== "createTile")) setTimeout(() => rebuildAmbience(), 0); });
   }
@@ -127,7 +130,7 @@ Hooks.once("init", () => {
 });
 
 Hooks.once("ready", () => {
-  game.modules.get(MODULE_ID).api = { rebuildMachines, rebuildHover, rebuildAfloat, rebuildMotion, motionStatus, rebuildScuppers, rebuildChimneys, rebuildSpeakers, speakerSource, rebuild, rebuildWind, rebuildParticles, rebuildWeather, rebuildBlaze, driftSheet, clearBurrows, surfaceUnder, status, sounding, EFFECTS, rift: riftApi };
+  game.modules.get(MODULE_ID).api = { rebuildMachines, rebuildHover, rebuildAfloat, rebuildMotion, motionStatus, rebuildScuppers, rebuildChimneys, rebuildSpeakers, speakerSource, rebuild, rebuildWind, rebuildParticles, rebuildWeather, rebuildBlaze, driftSheet, clearBurrows, surfaceUnder, status, sounding, EFFECTS, rift: riftApi, openRing, closeRing };
   Hooks.callAll("hubRegisterTile", {
     moduleId: MODULE_ID,
     title: loc("Title"),

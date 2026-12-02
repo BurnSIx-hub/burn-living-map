@@ -72,6 +72,16 @@ Fireflies are bugs with a lantern on the belly: they flash every 1.5–4 s, glow
 faintly in between and light the ground under them. Their light is drawn over
 Foundry lighting, so it shows at night too, and fog of war hides it.
 
+## Weather and time-of-day ring
+
+The GM presses **Y** (rebind it in "Configure Controls") and a ring opens under the cursor. Time of day sits at the top; clear, clouds, fog, rain, storm, snow and wind go around it. Hover a sector for its name.
+
+- **Time of day** — an ordinary clock face: drag the hand or scroll the wheel (5-minute steps by mouse, 15 by wheel). The sky band around the edge shows which half of the day it is: it runs clockwise from the mark at 12, with a sunrise or sunset icon at 6. Time sets the scene darkness: light by day, dusk from 17:30 to 20:30, dawn from 5:00 to 7:30. The ring does not touch Foundry world time.
+- **Weather** — a strength scale from 0 to 100 %. Rain, storm, snow and fog are the scene's core weather, and strength dims it; 0 % removes it. Clouds are Wild Canvas cloud shadows, wind is the wind in the treetops.
+- **Clear** — one click removes weather and clouds.
+
+Everything is saved to the scene, so players see the same. Close it with Y again, Esc or a click outside the ring. The clock format (23:00 or 11:00 PM) is in the Wild Canvas window, Scene tab.
+
 ## Weather on the ground
 
 Snow and rain fall on their own (Foundry scene weather); the module adds what they leave on the floor:
@@ -199,3 +209,8 @@ The overall volume is the "Environment" slider (a region's own volume is multipl
 - `swamp-april.mp3` — "swamp April SHORT NL 01 130416_00.wav", klankbeeld, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), <https://freesound.org/s/193032/>
 - `fire-campfire.mp3` — "campfire_01.wav", matucha, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), <https://freesound.org/s/170247/>
 - `fire-bonfire.mp3` — "Nighttime Bonfire 2", samararaine, [CC0](https://creativecommons.org/publicdomain/zero/1.0/), <https://freesound.org/s/187079/>
+
+### Ring fonts
+
+- DSEG7 Classic — keshikan, [SIL OFL 1.1](licenses/DSEG-OFL.txt), <https://github.com/keshikan/DSEG>
+- Alegreya — The Alegreya Project Authors, [SIL OFL 1.1](licenses/Alegreya-OFL.txt), <https://github.com/huertatipografica/Alegreya>

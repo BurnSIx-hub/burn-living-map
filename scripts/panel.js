@@ -38,7 +38,7 @@ const CARDS = [
 const SWITCHES = ["enabled", "ambience", "footsteps", "groundWeather", "objectShadows"];
 
 /** Вкладка «Сцена»: общее для всех эффектов. Всё, что не попало никуда, — тоже сюда. */
-const SCENE = { Look: ["strength", "speed", "tokenSplash"], Trees: ["treeWind", "treeWindDirection", "treeParticles"] };
+const SCENE = { Look: ["strength", "speed", "tokenSplash"], Trees: ["treeWind", "treeWindDirection", "treeParticles"], Ring: ["timeFormat"] };
 
 /** Забрать настройки модуля из общего окна настроек: зовётся в конце init. */
 export function takeSettings() {

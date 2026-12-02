@@ -250,5 +250,21 @@
   "BLM.Rift.StormOff": "Anomaly storm stopped.",
   "BLM.Rift.NoArea": "Anomaly storm: nowhere to open — select tokens or a region.",
   "BLM.Setting.objectShadows": "Object shadows",
-  "BLM.Setting.objectShadowsHint": "A shadow from the scene's sun under objects exported from Kartograf. This computer only — turn off on a weak machine."
+  "BLM.Setting.objectShadowsHint": "A shadow from the scene's sun under objects exported from Kartograf. This computer only — turn off on a weak machine.",
+  "BLM.Ring.Key": "Weather and time-of-day ring",
+  "BLM.Ring.KeyHint": "Open the ring under the cursor; press again, Esc or click elsewhere to close. GM only.",
+  "BLM.Ring.Sector.time": "Time of day",
+  "BLM.Ring.Sector.clear": "Clear",
+  "BLM.Ring.Sector.clouds": "Clouds",
+  "BLM.Ring.Sector.fog": "Fog",
+  "BLM.Ring.Sector.rain": "Rain",
+  "BLM.Ring.Sector.storm": "Storm",
+  "BLM.Ring.Sector.snow": "Snow",
+  "BLM.Ring.Sector.wind": "Wind",
+  "BLM.Ring.ClearHint": "weather and clouds removed",
+  "BLM.Setting.timeFormat": "Ring time format",
+  "BLM.Setting.timeFormatHint": "How the weather ring shows the time of day.",
+  "BLM.Choice.timeFormat.24": "24-hour (23:00)",
+  "BLM.Choice.timeFormat.12": "12-hour (11:00 PM)",
+  "BLM.Panel.Group.Ring": "Weather ring"
 }
