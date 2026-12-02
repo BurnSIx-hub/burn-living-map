@@ -250,5 +250,21 @@
   "BLM.Rift.StormOff": "Шторм аномалий остановлен.",
   "BLM.Rift.NoArea": "Шторм аномалий: негде открывать — выделите токены или область.",
   "BLM.Setting.objectShadows": "Тени предметов",
-  "BLM.Setting.objectShadowsHint": "Тень от солнца сцены под предметами, выгруженными из Картографа. Только на этом компьютере — на слабом можно выключить."
+  "BLM.Setting.objectShadowsHint": "Тень от солнца сцены под предметами, выгруженными из Картографа. Только на этом компьютере — на слабом можно выключить.",
+  "BLM.Ring.Key": "Кольцо погоды и времени суток",
+  "BLM.Ring.KeyHint": "Открыть кольцо под курсором; ещё раз, Esc или щелчок мимо — закрыть. Только у Мастера.",
+  "BLM.Ring.Sector.time": "Время суток",
+  "BLM.Ring.Sector.clear": "Ясно",
+  "BLM.Ring.Sector.clouds": "Облака",
+  "BLM.Ring.Sector.fog": "Туман",
+  "BLM.Ring.Sector.rain": "Дождь",
+  "BLM.Ring.Sector.storm": "Гроза",
+  "BLM.Ring.Sector.snow": "Снег",
+  "BLM.Ring.Sector.wind": "Ветер",
+  "BLM.Ring.ClearHint": "погода и облака сняты",
+  "BLM.Setting.timeFormat": "Формат времени в кольце",
+  "BLM.Setting.timeFormatHint": "Как кольцо погоды показывает время суток.",
+  "BLM.Choice.timeFormat.24": "24-часовой (23:00)",
+  "BLM.Choice.timeFormat.12": "12-часовой (11:00 PM)",
+  "BLM.Panel.Group.Ring": "Кольцо погоды"
 }

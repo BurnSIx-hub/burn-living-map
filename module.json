@@ -21,7 +21,8 @@
     "scripts/main.js"
   ],
   "styles": [
-    "styles/panel.css"
+    "styles/panel.css",
+    "styles/ring.css"
   ],
   "languages": [
     {
