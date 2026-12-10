@@ -139,7 +139,7 @@ export async function migrateScene(scene) {
       if (data.length) await region.createEmbeddedDocuments("RegionBehavior", data);
       const unset = {};
       // У разлома пометки остаются его — уходит только звук места.
-      for (const key of effect ? MOVED : ["place"]) if (key in f) unset[key] = _del;
+      for (const key of f.effect === RIFT ? ["place"] : MOVED) if (key in f) unset[key] = _del;
       await region.update({ flags: { [MODULE_ID]: unset } });
     } catch (err) {
       console.error(`${MODULE_ID} | перевод области ${region.name} в поведения`, err);
