@@ -13,6 +13,7 @@
 // (см. `ownLayout`): Картограф кладёт её из файла live.json папки ассетов.
 
 import { bakeTexture, placeBaked } from "./hover.js";
+import { simTime } from "./clock.js";
 
 const MODULE_ID = "burn-living-map";
 
@@ -530,7 +531,7 @@ function tick() {
     return;
   }
   const dt = Math.min(canvas.app.ticker.deltaMS / 1000, 0.1);
-  const t = performance.now() / 1000;
+  const t = simTime();
   for (const m of machines.values()) draw(m, dt, t);
 }
 

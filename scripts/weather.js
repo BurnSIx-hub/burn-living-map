@@ -11,6 +11,7 @@
 
 import { VERT } from "./shaders.js";
 import { surfaceAt } from "./particles.js";
+import { hasEffect } from "./fx.js";
 
 const MODULE_ID = "burn-living-map";
 const SNOW = { snow: 1, blizzard: 2.2 };
@@ -28,7 +29,6 @@ let drifts = null;
 const heaps = [];
 let sheen = null;
 let ticking = false;
-let last = 0;
 let textures = null;
 /** Куда дует ветер на этой сцене, радианы: намёты вытянуты по нему. */
 let wind = 0;
@@ -56,7 +56,6 @@ export function rebuildWeather() {
   if (RAIN[w]) sheen = wetFloor(RAIN[w]);
   if (!drifts && !sheen) return;
   canvas.primary.sortDirty = true;
-  last = performance.now() / 1000;
   if (!ticking) {
     canvas.app.ticker.add(tick);
     ticking = true;
@@ -523,8 +522,7 @@ function dryMask(r) {
   const wet = root.addChild(new PIXI.Graphics());
   wet.beginFill(0x000000, 1);
   for (const reg of canvas.scene.regions) {
-    const e = reg.flags?.[MODULE_ID]?.effect;
-    if (!["water", "waterfall", "lava", "swamp", "fire", "rift"].includes(e)) continue;
+    if (!hasEffect(reg, ["water", "waterfall", "lava", "swamp", "fire", "rift"])) continue;
     const tri = reg.triangulation;
     if (!tri?.indices?.length) continue;
     const v = tri.vertices, ix = tri.indices;
@@ -543,9 +541,7 @@ function dryMask(r) {
 /* ------------------------------ Кадр ------------------------------ */
 
 function tick() {
-  const now = performance.now() / 1000;
-  const dt = Math.min(0.1, now - last);
-  last = now;
+  const dt = Math.min(canvas.app.ticker.deltaMS / 1000, 0.1);
   const w = canvas.scene?.weather ?? "";
   if (drifts && !drifts.destroyed) stepDrifts(dt, SNOW[w] ?? 0);
   if (sheen && !sheen.mesh.destroyed) {

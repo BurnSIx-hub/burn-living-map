@@ -11,6 +11,8 @@
 // и живой предпросмотр (main.js ловит `renderWildCanvasPanel`) работают как
 // раньше: закрыл без сохранения — вернулось как было (`closeWildCanvasPanel`).
 
+import { effectsOf, FX_TYPE } from "./fx.js";
+
 const MODULE_ID = "burn-living-map";
 const PANEL_ID = `${MODULE_ID}-panel`;
 const { ApplicationV2 } = foundry.applications.api;
@@ -63,7 +65,8 @@ Hooks.on("preCreateRegion", (doc, data, options, userId) => {
   if (!drawing || userId !== game.user.id) return;
   const effect = drawing;
   drawing = null;
-  doc.updateSource({ name: loc(`BLM.Effect.${effect}`), flags: { [MODULE_ID]: { effect } } });
+  const name = loc(`BLM.Effect.${effect}`);
+  doc.updateSource({ name, behaviors: [...doc._source.behaviors, { type: FX_TYPE, name, system: { effect } }] });
   foundry.applications.instances.get(PANEL_ID)?.maximize();
 });
 
@@ -97,8 +100,7 @@ export class WildCanvasPanel extends ApplicationV2 {
     const has = (k) => keys.includes(k) && (world || setting(k)?.scope !== CONST.SETTING_SCOPES.WORLD);
     const counts = {};
     for (const r of canvas.scene?.regions ?? []) {
-      const e = r.flags?.[MODULE_ID]?.effect;
-      if (e) counts[e] = (counts[e] ?? 0) + 1;
+      for (const { effect: e } of effectsOf(r)) counts[e] = (counts[e] ?? 0) + 1;
     }
     const total = Object.values(counts).reduce((a, b) => a + b, 0);
 

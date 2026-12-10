@@ -388,13 +388,24 @@ function baseOf(m) {
   return m.base;
 }
 
+// Общие часы у всех игроков — Date.now, а не шаг кадра: лаг и свёрнутая вкладка
+// не сбивают синхронность. Замедленный тикер (ticker.speed ≠ 1) копит отставание.
+let wallLast = null, lag = 0;
+function sharedTime() {
+  const now = Date.now() / 1000;
+  const speed = canvas.app.ticker.speed ?? 1;
+  if (wallLast !== null && speed !== 1) lag += (now - wallLast) * (1 - speed);
+  wallLast = now;
+  return now - lag;
+}
+
 function tick() {
   if (!movers.size || !canvas.ready) {
     canvas.app?.ticker.remove(tick);
     ticking = false;
     return;
   }
-  const t = Date.now() / 1000;
+  const t = sharedTime();
   for (const m of movers.values()) {
     const mesh = m.tile.mesh;
     if (!mesh || mesh.destroyed || !mesh.texture?.valid) continue;

@@ -14,6 +14,8 @@
 //
 // Из макроса: `game.modules.get("burn-living-map").api.rift.place({ color: 0 })`.
 
+import { simTime } from "./clock.js";
+
 const MODULE_ID = "burn-living-map";
 export const RIFT = "rift";
 /** Сколько секунд разлом открывается и закрывается. */
@@ -22,7 +24,7 @@ export const OPEN_TIME = 2.2;
 const COLORS = ["#9a5cff", "#4cd8ff", "#ffc452", "#ff4760"];
 
 const loc = (k) => game.i18n.localize(`BLM.Rift.${k}`);
-const clock = () => performance.now() / 1000;
+const clock = simTime;
 const isRift = (r) => r.flags?.[MODULE_ID]?.effect === RIFT;
 const own = (r) => r.flags?.[MODULE_ID] ?? {};
 

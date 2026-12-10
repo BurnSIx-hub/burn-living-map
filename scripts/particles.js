@@ -15,6 +15,8 @@
 
 import { wind } from "./wind.js";
 import { VERT, TOKEN_FIRE } from "./shaders.js";
+import { simTime } from "./clock.js";
+import { effectsOf, hasEffect } from "./fx.js";
 
 const MODULE_ID = "burn-living-map";
 const KINDS = ["leaves", "fireflies"];
@@ -300,7 +302,7 @@ export function rebuildParticles() {
   sources = canvas.tiles.placeables
     .map((tile) => ({ tile, kind: kindOf(tile.document), colors: null, acc: Math.random() }))
     .filter((s) => s.kind);
-  wet = (canvas.scene?.regions ?? []).some((r) => WET.includes(r.flags?.[MODULE_ID]?.effect));
+  wet = (canvas.scene?.regions ?? []).some((r) => hasEffect(r, WET));
   if (!sources.length && !wet) return;
   build();
 }
@@ -381,8 +383,8 @@ export function clearParticles() {
 export function surfaceAt(x, y) {
   let found = null;
   for (const r of canvas.scene?.regions ?? []) {
-    const e = r.flags?.[MODULE_ID]?.effect;
-    if (!["water", "waterfall", "fountain", "swamp", "lava", "fire", "cut"].includes(e)) continue;
+    const e = effectsOf(r).map((s) => s.effect).sort((a, b) => (b === "cut") - (a === "cut")).find((x) => ["water", "waterfall", "fountain", "swamp", "lava", "fire", "cut"].includes(x));
+    if (!e) continue;
     let inside = false;
     try {
       inside = r.polygonTree?.testPoint({ x, y }) ?? false;
@@ -427,7 +429,7 @@ function step() {
   const grid = canvas.grid.size;
   const air = wind();
   const view = viewRect();
-  const t = performance.now() / 1000;
+  const t = simTime();
 
   if (d > 0) {
     const cap = CAP * d;

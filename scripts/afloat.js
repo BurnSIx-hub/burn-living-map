@@ -8,6 +8,8 @@
 //
 // Число в пометке — сила: 1 — лист бумаги на стоячей воде, больше — заметнее.
 
+import { simTime } from "./clock.js";
+
 const MODULE_ID = "burn-living-map";
 
 /** @type {Map<string, {tile: Tile, amp: number, phase: number, base: object|null, set: object|null}>} */
@@ -71,7 +73,7 @@ function bob() {
     ticking = false;
     return;
   }
-  const t = performance.now() / 1000;
+  const t = simTime();
   const grid = canvas.grid.size;
   for (const s of floaters.values()) {
     const mesh = s.tile.mesh;

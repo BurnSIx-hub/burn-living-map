@@ -266,5 +266,7 @@
   "BLM.Setting.timeFormatHint": "Как кольцо погоды показывает время суток.",
   "BLM.Choice.timeFormat.24": "24-часовой (23:00)",
   "BLM.Choice.timeFormat.12": "12-часовой (11:00 PM)",
-  "BLM.Panel.Group.Ring": "Кольцо погоды"
+  "BLM.Panel.Group.Ring": "Кольцо погоды",
+  "BLM.Behavior.effect": "Эффект Wild Canvas",
+  "BLM.Behavior.place": "Звук внутри (Wild Canvas)"
 }

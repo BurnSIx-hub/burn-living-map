@@ -10,6 +10,7 @@
 // что прячет там дождь, — синий канал у крыш, не пускающих погоду.
 
 import { wind } from "./wind.js";
+import { simTime } from "./clock.js";
 
 const MODULE_ID = "burn-living-map";
 /** Над крышами (20 + 10 на этаж) и токенами. */
@@ -85,7 +86,7 @@ const off = { x: 0, y: 0 };
 const sun = { v: 0, phase: "wait", until: 0 };
 
 const rand = ([a, b]) => a + Math.random() * (b - a);
-const now = () => performance.now() / 1000;
+const now = simTime;
 
 function flags() {
   const f = canvas.scene?.flags?.[MODULE_ID] ?? {};

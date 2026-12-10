@@ -17,6 +17,7 @@
 //  • горящий тайл (blaze.js) звучит, как большой костёр, — по своей рамке.
 
 import { blazingShapes } from "./blaze.js";
+import { effectsOf, placesOf, FX_TYPE, PLACE_TYPE } from "./fx.js";
 
 const MODULE_ID = "burn-living-map";
 const DIR = `modules/${MODULE_ID}/sounds/`;
@@ -148,12 +149,12 @@ const zones = new Map();     // "эффект:вариант" → { mix, regions
 const indoors = new Map();   // ключ звука → { mix, regions }
 /** За сколько клеток за краем области «внутри» сменяется звуком сцены. */
 const DOORSTEP = 0.5;
-/** Громкость, ещё не сохранённая в открытом окне области: id области → громкость. */
+/** Громкость, ещё не сохранённая в открытом окне поведения: id поведения → громкость. */
 const preview = new Map();
 
-/** Громкость области: открытое окно, флаг `volume`, иначе 1. У горящего тайла — 1. */
-function volumeOf(region) {
-  const v = Number(preview.get(region?.id) ?? region?.flags?.[MODULE_ID]?.volume ?? 1);
+/** Громкость звука: открытое окно, поле `volume` поведения, иначе 1. У горящего тайла — 1. */
+function volumeOf(src) {
+  const v = Number(preview.get(src?.id) ?? src?.f?.volume ?? 1);
   return Number.isFinite(v) ? Math.max(0, v) : 1;
 }
 
@@ -161,6 +162,8 @@ function volumeOf(region) {
 const relisten = () => listen(canvas.ready ? canvas.sounds.getListenerPositions() : []);
 
 export function registerAmbience() {
+  // Список мест для поведения «Звук внутри» (fx.js).
+  CONFIG[MODULE_ID] = { ...(CONFIG[MODULE_ID] ?? {}), places: Object.keys(PLACES) };
   game.settings.register(MODULE_ID, "ambience", {
     name: "BLM.Setting.ambience", hint: "BLM.Setting.ambienceHint",
     scope: "client", config: true, type: Boolean, default: true,
@@ -170,12 +173,11 @@ export function registerAmbience() {
 
 const on = () => game.settings.get(MODULE_ID, "enabled") && game.settings.get(MODULE_ID, "ambience");
 
-/** Вариант области: номер из флага, нет флага — первый, "off" — без звука. */
-export function zoneVariant(region) {
-  const f = region.flags?.[MODULE_ID] ?? {};
-  const zone = ZONES[f.effect];
-  if (!zone || f.sound === "off") return null;
-  const i = Number(f.sound ?? 0);
+/** Вариант звука эффекта: номер записи, нет — первый, "off" — без звука. */
+function zoneVariant({ effect, f }) {
+  const zone = ZONES[effect];
+  if (!zone || f?.sound === "off") return null;
+  const i = Number(f?.sound ?? 0);
   return zone.variants[i] ? i : 0;
 }
 
@@ -200,11 +202,11 @@ export function rebuildAmbience() {
 
   // Места со своим звуком внутри.
   const inside = new Map();
-  for (const r of scene?.regions ?? []) {
-    const k = r.flags?.[MODULE_ID]?.place;
+  for (const spot of (scene?.regions.contents ?? []).flatMap(placesOf)) {
+    const k = spot.place;
     if (!PLACES[k]) continue;
     if (!inside.has(k)) inside.set(k, []);
-    inside.get(k).push(r);
+    inside.get(k).push(spot);
   }
   for (const [k, z] of indoors) {
     if (!inside.has(k)) { z.mix.stop(); indoors.delete(k); }
@@ -222,13 +224,12 @@ export function rebuildAmbience() {
 
   // Области.
   const groups = new Map();
-  for (const r of scene?.regions ?? []) {
-    const v = zoneVariant(r);
+  for (const spec of (scene?.regions.contents ?? []).flatMap(effectsOf)) {
+    const v = zoneVariant(spec);
     if (v === null) continue;
-    const effect = r.flags[MODULE_ID].effect;
-    const id = `${effect}:${v}`;
-    if (!groups.has(id)) groups.set(id, { effect, v, regions: [] });
-    groups.get(id).regions.push(r);
+    const id = `${spec.effect}:${v}`;
+    if (!groups.has(id)) groups.set(id, { effect: spec.effect, v, regions: [] });
+    groups.get(id).regions.push(spec);
   }
   // Горящие тайлы трещат, как большой костёр.
   if (scene) {
@@ -318,8 +319,9 @@ function listen(listeners) {
   }
 }
 
-/** От точки до области: 0 внутри, иначе до ближайшего края. */
-function distance(region, p) {
+/** От точки до области (или до области поведения): 0 внутри, иначе до ближайшего края. */
+function distance(src, p) {
+  const region = src.region ?? src;
   if (region.polygonTree?.testPoint(p)) return 0;
   let best = Infinity;
   for (const poly of region.polygons ?? []) {
@@ -379,74 +381,56 @@ Hooks.on("renderSceneConfig", (app, element) => {
   audio.append(div);
 });
 
-/** Окно области: какой записью звучит (у лавы, воды, болота, костра). Зовёт main.js, собрав свой блок. */
-export function soundField(app, set) {
-  const f = app.document.flags?.[MODULE_ID] ?? {};
-  // Звук внутри области — у любой, с эффектом и без.
-  const keys = Object.keys(PLACES);
-  const here = document.createElement("div");
-  here.className = "form-group";
-  here.innerHTML = `
-    <label>${loc("Place.Inside")}</label>
-    <div class="form-fields"><select name="flags.${MODULE_ID}.place">
-      <option value="">${loc("None")}</option>
-      ${keys.map((k) => `<option value="${k}" ${f.place === k ? "selected" : ""}>${loc(`Place.${k}`)}</option>`).join("")}
-    </select></div>
-    <p class="hint">${loc("Place.InsideHint")}</p>`;
-  set.querySelector("legend")?.after(here);
-  const effectSelect = set.querySelector(`[name="flags.${MODULE_ID}.effect"]`);
-  const div = document.createElement("div");
-  div.className = "form-group";
-  set.querySelector(".form-group")?.after(div);
-  const draw = () => {
-    const e = effectSelect?.value;
-    const zone = ZONES[e];
-    div.style.display = zone ? "" : "none";
-    if (!zone) return;
-    const cur = String(f.sound ?? 0);
-    const opts = zone.variants.map((_, i) => [String(i), loc(`Sound.${e}.${i}`)]);
-    opts.push(["off", loc("Sound.off")]);
-    div.innerHTML = `
-      <label>${loc("Sound.Label")}</label>
-      <div class="form-fields"><select name="flags.${MODULE_ID}.sound">
-        ${opts.map(([v, l]) => `<option value="${v}" ${cur === v ? "selected" : ""}>${l}</option>`).join("")}
-      </select></div>`;
-  };
-  effectSelect?.addEventListener("change", draw);
-  draw();
-
-  // Громкость: у звука области и у звука внутри. Двигаешь — слышно сразу.
-  const vol = document.createElement("div");
-  vol.className = "form-group";
-  vol.innerHTML = `
-    <label>${loc("Volume.Label")}</label>
-    <div class="form-fields">
-      <range-picker name="flags.${MODULE_ID}.volume" value="${volumeOf(app.document)}" min="0" max="2" step="0.05"></range-picker>
-    </div>
-    <p class="hint">${loc("Volume.Hint")}</p>`;
-  div.after(vol);
-  const placeSelect = here.querySelector("select");
-  const showVol = () => {
-    const sound = div.querySelector("select")?.value;
-    const zone = ZONES[effectSelect?.value] && sound !== "off";
-    vol.style.display = zone || placeSelect.value ? "" : "none";
-  };
-  set.addEventListener("change", showVol);
-  showVol();
-  const id = app.document.id;
+/** Громкость в окне: двигаешь — слышно сразу, до сохранения. */
+function hearVolume(root, id) {
   const hear = (event) => {
-    if (event.target.closest?.("range-picker")?.getAttribute("name") !== `flags.${MODULE_ID}.volume`) return;
+    if (event.target.closest?.("range-picker")?.getAttribute("name") !== "system.volume") return;
     const v = Number(event.target.value);
     if (!Number.isFinite(v)) return;
     preview.set(id, v);
     relisten();
   };
-  set.addEventListener("input", hear, true);
-  set.addEventListener("change", hear, true);
+  root.addEventListener("input", hear, true);
+  root.addEventListener("change", hear, true);
 }
 
-// Окно области закрыто: несохранённая громкость забыта.
-Hooks.on("closeRegionConfig", (app) => {
+/** Окно поведения «Эффект»: какой записью звучит (у лавы, воды, болота, костра). Зовёт main.js. */
+export function soundField(app, root, effectSelect) {
+  const input = root.querySelector('[name="system.sound"]');
+  const row = input?.closest(".form-group");
+  const vol = root.querySelector('[name="system.volume"]')?.closest(".form-group");
+  if (!row) return;
+  const fields = row.querySelector(".form-fields") ?? input.parentElement;
+  const draw = () => {
+    const e = effectSelect.value;
+    const zone = ZONES[e];
+    row.style.display = zone ? "" : "none";
+    const cur = fields.querySelector('[name="system.sound"]')?.value ?? String(app.document.system.sound ?? 0);
+    if (zone) {
+      const opts = zone.variants.map((_, i) => [String(i), loc(`Sound.${e}.${i}`)]);
+      opts.push(["off", loc("Sound.off")]);
+      const pick = opts.some(([v]) => v === cur) ? cur : "0";
+      fields.innerHTML = `<select name="system.sound">${opts.map(([v, l]) => `<option value="${v}" ${pick === v ? "selected" : ""}>${l}</option>`).join("")}</select>`;
+    }
+    if (vol) vol.style.display = zone && fields.querySelector("select")?.value !== "off" ? "" : "none";
+  };
+  effectSelect.addEventListener("change", draw);
+  row.addEventListener("change", draw);
+  draw();
+  hearVolume(root, app.document.id);
+}
+
+// Окно поведения «Звук внутри»: громкость слышна сразу.
+Hooks.on("renderRegionBehaviorConfig", (app, element) => {
+  if (app.document.type !== PLACE_TYPE) return;
+  const root = element instanceof HTMLElement ? element : element[0];
+  if (!root || root.dataset.blmHear) return;
+  root.dataset.blmHear = "1";
+  hearVolume(root, app.document.id);
+});
+
+// Окно поведения закрыто: несохранённая громкость забыта.
+Hooks.on("closeRegionBehaviorConfig", (app) => {
   if (preview.delete(app.document?.id)) relisten();
 });
 
@@ -480,4 +464,9 @@ Hooks.on("updateScene", (scene, changes) => {
 });
 for (const hook of ["createRegion", "updateRegion", "deleteRegion"]) {
   Hooks.on(hook, (region) => { if (region.parent === canvas.scene) rebuildAmbience(); });
+}
+for (const hook of ["createRegionBehavior", "updateRegionBehavior", "deleteRegionBehavior"]) {
+  Hooks.on(hook, (behavior) => {
+    if ([FX_TYPE, PLACE_TYPE].includes(behavior.type) && behavior.parent?.parent === canvas.scene) rebuildAmbience();
+  });
 }

@@ -46,7 +46,9 @@
   },
   "documentTypes": {
     "RegionBehavior": {
-      "surface": {}
+      "surface": {},
+      "effect": {},
+      "place": {}
     }
   }
 }
