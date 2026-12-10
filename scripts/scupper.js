@@ -13,6 +13,8 @@
 // когда гаснет крыша, в том числе круглым вырезом вокруг токена.
 // Слои — `assets/rain/`, сняты скриптом `Kartograf Work/tools/scupper_rain_layers.py`.
 
+import { simTime } from "./clock.js";
+
 const MODULE_ID = "burn-living-map";
 const RAIN = { rain: 1, rainStorm: 1.8 };
 const SIZE = 256;
@@ -166,7 +168,7 @@ export const scupperKeys = () => roofs.keys();
 function tick() {
   if (!roofs.size || !canvas.ready) return clearScuppers();
   const dt = Math.min(canvas.app.ticker.deltaMS / 1000, 0.1);
-  const t = performance.now() / 1000;
+  const t = simTime();
   const level = rainLevel();
   wet = level ? Math.min(1, wet + dt / RISE) : Math.max(0, wet - dt / FALL);
   if (!level && wet <= 0) return clearScuppers();

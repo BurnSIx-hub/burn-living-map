@@ -32,8 +32,11 @@ motion, not a fill.
 
 - **Cartographer** turns everything painted with a living material (water, lava,
   swamp — by texture name or by hand in the "Floor" panel) into regions on export.
-- **By hand** — the usual Foundry region tool: draw a region, then in the region
-  window, "Appearance" tab, choose "Animate as", the fish and the speed.
+- **By hand** — the usual Foundry region tool: draw a region and add a
+  "Wild Canvas effect" behavior to it; pick the effect, the fish and the speed there.
+  A region can carry several effect behaviors, each one switches off on its own.
+  Older regions with the effect set in the region window are turned into
+  behaviors by the GM's client when the scene loads.
 
 Players don't see the region as a region — only as the effect.
 
@@ -110,7 +113,7 @@ Anomalies in the floor: tears in reality. A rift is the "Rift" region effect. No
 
 - **Look.** A torn gap runs along the long side of the region with a black void inside, full of stars and wisps of nebula. The rim is white-hot and has colour fringes. Around it the floor is scorched, cracks spread from the rim, and waves of light run along them. Rings of time spread out from the gap, and motes get pulled in. Every few seconds time glitches: for a third of a second everything rewinds and then jumps forward, and the rim splits into colours. Colour: violet, cyan, gold or crimson.
 - **Opening and closing.** The gap grows from the middle to the ends in about 2 s and closes the same way. Everyone with the scene on screen sees it.
-- **By hand.** Draw a region of any shape and pick "Animate as: Rift" in the region window. The gap follows the region's main axis. A circle gets a random direction, the same for every player.
+- **By hand.** Draw a region of any shape and add a "Wild Canvas effect" behavior with the "Rift" effect. The gap follows the region's main axis. A circle gets a random direction, the same for every player.
 - **With the macro** ("Rift" in the Paradigma world):
   - **Open rifts with the mouse.** Drag across the floor and a rift lies along the drag. A click opens a rift in a random direction. You can place several in a row; Esc or right-click stops.
   - **Anomaly storm.** Rifts open and fade by themselves in the visible part of the scene, around tokens or inside a selected region. You set how many at once, how often a new one appears and how long each lasts.
@@ -174,7 +177,7 @@ Scene window, "Ambience" tab: strength (0 is off) and density. Soft cloud shadow
 
 **Scene sound** — scene window, "Miscellaneous" tab, next to the playlist: "Place sound". Seasonal forest, cave, dungeon, town, station, tavern, house. It loops over the whole scene. Cartographer sets it on export.
 
-**Sound inside** — any region can have a "Sound inside" (tavern, house…): while a token is in it, that sound plays and the scene sound fades; at the threshold they cross over within half a square. Cartographer outlines the rooms of houses and taverns this way and sets the seasonal forest as the scene sound.
+**Sound inside** — any region can get a "Sound inside (Wild Canvas)" behavior (tavern, house…): while a token is in it, that sound plays and the scene sound fades; at the threshold they cross over within half a square. Cartographer outlines the rooms of houses and taverns this way and sets the seasonal forest as the scene sound.
 
 **Area sound** — lava, water and swamp are heard over the region and within two squares of its edge, a campfire within five; closer is louder. Tokens listen, as with Foundry ambient sounds (for the GM, the selected ones). The recording is chosen in the region window, along with "Silent". "Volume" next to it (0–2, 1 is as recorded) sets how loud this region is — the sound inside it too; it is heard at once while the slider moves, before saving.
 

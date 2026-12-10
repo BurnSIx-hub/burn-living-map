@@ -14,6 +14,7 @@
 // `burn-living-map.surface`.
 
 import { SYNTH, playSynth } from "./steps-synth.js";
+import { effectsOf } from "./fx.js";
 
 const MODULE_ID = "burn-living-map";
 const BEHAVIOR_TYPE = `${MODULE_ID}.surface`;
@@ -107,8 +108,8 @@ function marked(scene, p) {
 function living(scene, p) {
   let found;
   for (const region of scene.regions) {
-    const e = region.flags?.[MODULE_ID]?.effect;
-    if (!e || !(e in LIVE_SURFACE || e === "lava")) continue;
+    const e = effectsOf(region).map((s) => s.effect).sort((a, b) => (b === "cut") - (a === "cut")).find((x) => x in LIVE_SURFACE || x === "lava");
+    if (!e) continue;
     if (!inside(region, p)) continue;
     // Мост поверх воды — дерево, что бы ни было под ним.
     if (e === "cut") return LIVE_SURFACE.cut;

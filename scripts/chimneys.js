@@ -14,6 +14,7 @@
 
 import { wind } from "./wind.js";
 import { opened as roofOpened } from "./roofs.js";
+import { simTime } from "./clock.js";
 
 const MODULE_ID = "burn-living-map";
 /** Сторона текстуры дыма и сколько клеток она покрывает (труба — посередине). */
@@ -135,7 +136,7 @@ export function rebuildChimneys() {
 
 function tick() {
   if (!roofs.size || !canvas.ready) return clearChimneys();
-  const t = performance.now() / 1000;
+  const t = simTime();
   const { force, dx, dy } = wind();
   const strength = game.settings.get(MODULE_ID, "strength");
   for (const { tile, items } of roofs.values()) {

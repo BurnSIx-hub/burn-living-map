@@ -12,6 +12,8 @@
 // Фильтры размытия внутри основной группы холста Foundry не рисуются, поэтому
 // тень запекается один раз в уменьшенную текстуру, а дальше лишь двигается.
 
+import { simTime } from "./clock.js";
+
 const MODULE_ID = "burn-living-map";
 /** Куда падает тень, градусы по часовой от «вправо» — как у теней Картографа. */
 const SUN = 45;
@@ -122,7 +124,7 @@ function float() {
     ticking = false;
     return;
   }
-  const t = performance.now() / 1000;
+  const t = simTime();
   const grid = canvas.grid.size;
   const sun = (SUN * Math.PI) / 180;
   for (const s of ships.values()) {

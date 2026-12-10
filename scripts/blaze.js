@@ -207,7 +207,6 @@ void main() {
 /** @type {Map<string, {tile: Tile, flame: PIXI.Mesh, smoke: PIXI.Mesh, light: object|null, clock: number}>} */
 const fires = new Map();
 let ticking = false;
-let last = 0;
 
 const on = () => game.settings.get(MODULE_ID, "enabled");
 
@@ -269,7 +268,6 @@ export function rebuildBlaze() {
   }
   canvas.primary.sortDirty = true;
   if (fires.size) canvas.perception.update({ initializeLighting: true, refreshLighting: true, refreshVision: true });
-  last = performance.now() / 1000;
   if (fires.size && !ticking) {
     canvas.app.ticker.add(tick);
     ticking = true;
@@ -430,9 +428,7 @@ function tick() {
     ticking = false;
     return;
   }
-  const now = performance.now() / 1000;
-  const dt = Math.min(now - last, 0.25);
-  last = now;
+  const dt = Math.min(canvas.app.ticker.deltaMS / 1000, 0.25);
   const s = settings();
   for (const fire of fires.values()) {
     if (fire.flame.destroyed) continue;

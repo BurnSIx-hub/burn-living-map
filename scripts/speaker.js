@@ -16,6 +16,7 @@
 // от тайла. Нарисованные на картинке полоски закрываются панелью, если это колонка
 // из набора Картографа; у другой картинки полоски встают внизу по середине.
 
+import { simTime } from "./clock.js";
 const MODULE_ID = "burn-living-map";
 const loc = (k) => game.i18n.localize(`BLM.${k}`);
 
@@ -33,7 +34,6 @@ const CYAN = 0x3ff4ff, MAGENTA = 0xff4fe6, PANEL_FILL = 0x221c2a;
 /** @type {Map<string, {tile: Tile, gfx: PIXI.Graphics, rings: {age:number}[], cool:number, lvl:Float32Array, peak:Float32Array}>} */
 const speakers = new Map();
 let ticking = false;
-let last = 0;
 
 export const stateOf = (doc) => doc?.flags?.[MODULE_ID]?.speaker ?? null;
 
@@ -128,7 +128,7 @@ function measure(out) {
   // 3. YouTube у Lazy Music — звука не достать, но видно, что играет.
   const yt = globalThis._lmYTPlayer;
   const ytOn = yt?.getPlayerState?.() === 1;
-  const t = performance.now() / 1000;
+  const t = simTime();
   if (ytOn) {
     const beat = Math.exp(-((t * 2) % 1) * 5); // 120 ударов в минуту
     for (let i = 0; i < BARS; i++) {
@@ -167,7 +167,6 @@ export function addSpeaker(tile) {
   if (speakers.has(tile.id) || !canvas.ready || !stateOf(tile.document)) return;
   rebuildOne(tile);
   if (speakers.size && !ticking) {
-    last = performance.now() / 1000;
     canvas.app.ticker.add(tick);
     ticking = true;
   }
@@ -185,7 +184,6 @@ export function rebuildSpeakers() {
   if (!canvas.ready || !canvas.tiles) return;
   for (const tile of canvas.tiles.placeables) if (stateOf(tile.document)) rebuildOne(tile);
   if (speakers.size && !ticking) {
-    last = performance.now() / 1000;
     canvas.app.ticker.add(tick);
     ticking = true;
   }
@@ -200,9 +198,7 @@ function tick() {
     ticking = false;
     return;
   }
-  const now = performance.now() / 1000;
-  const dt = Math.min(now - last, 0.1);
-  last = now;
+  const dt = Math.min(canvas.app.ticker.deltaMS / 1000, 0.1);
   let anyOn = false;
   for (const s of speakers.values()) if (stateOf(s.tile.document) === "on") anyOn = true;
   if (anyOn) source = measure(levels);

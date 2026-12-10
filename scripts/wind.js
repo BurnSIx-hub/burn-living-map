@@ -15,6 +15,8 @@
 // от её середины. Гнёт тот же фильтр, но качает не ветер, а качка судна: все
 // гамаки ходят в такт, каждый чуть со своей задержкой; ветра под палубой нет.
 
+import { simTime } from "./clock.js";
+
 const MODULE_ID = "burn-living-map";
 
 /** @type {Map<string, {tile: Tile, phase: number, size: number, amp: number}>} */
@@ -280,7 +282,7 @@ function sway() {
     return;
   }
   const { force, dx, dy } = wind();
-  const t = performance.now() / 1000;
+  const t = simTime();
   const grid = canvas.grid.size;
   // Порывы: общий для всего леса медленный «вдох», чтобы ветер шёл волной.
   const gust = 0.65 + 0.35 * Math.sin(t * 0.21) * Math.sin(t * 0.13 + 1.3);
