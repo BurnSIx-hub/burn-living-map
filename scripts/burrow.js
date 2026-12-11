@@ -12,13 +12,21 @@ import { VERT } from "./shaders.js";
 
 const MODULE_ID = "burn-living-map";
 const BURROW = "burrow";
-/** Ниже сугробов и кругов, выше пола и тайлов пола. */
-const PITS = 630;
+/**
+ * Прямо на полу своего этажа: над картинкой пола и водой эффектов (слой 1),
+ * под тайлами (500) — мебель, деревья и крыши стоят поверх норы.
+ */
+const PITS = 2;
 /** Новая нора ближе этого (в клетках) к старой — та же нора. */
 const SAME = 0.6;
 const KEEP = 80;
 
-let layer = null;
+/** Контейнер нор на пол каждого этажа: высота пола → контейнер. */
+const layers = new Map();
+/** Готовые картинки нор, чтобы новая нора не перерисовывала старые: ключ → спрайт. */
+const sprites = new Map();
+/** Записи нор по очереди: две подряд читали бы один и тот же список, и одна терялась. */
+let queue = Promise.resolve();
 /** Последнее действие движения каждого токена: от него понятно, где он нырнул. */
 const actions = new Map();
 const colors = new Map();
@@ -38,9 +46,14 @@ function sizeOf(pos) {
 }
 
 /** Мастер дописывает норы в сцену; рядом со старой новую не роет. */
-async function dig(scene, spots) {
+function dig(scene, spots) {
   if (!isGM() || !spots.length) return;
+  queue = queue.then(() => digNow(scene, spots)).catch((err) => console.warn(`${MODULE_ID} | could not save a burrow`, err));
+}
+
+async function digNow(scene, spots) {
   const list = [...(scene.flags?.[MODULE_ID]?.burrows ?? [])];
+  const before = list.length;
   const g = canvas.grid.size;
   for (const s of spots) {
     // В воде, лаве и болоте норы не остаётся.
@@ -48,6 +61,7 @@ async function dig(scene, spots) {
     if (list.some((b) => Math.hypot(b.x - s.x, b.y - s.y) < g * SAME)) continue;
     list.push({ x: Math.round(s.x), y: Math.round(s.y), size: s.size, seed: Math.floor(Math.random() * 1e6), level: s.level ?? null });
   }
+  if (list.length === before) return;
   await scene.setFlag(MODULE_ID, "burrows", list.slice(-KEEP));
 }
 
@@ -237,9 +251,18 @@ uniform float uHeapR;
 uniform float uSeed;
 uniform vec3 uFloor;
 uniform vec3 uSoil;
+// Вид норы (STYLES): глубина воронки, свет на дне, высота кучи, тень на полу,
+// сила рельефа, контур по краю земли.
+uniform float uDepth, uDark, uHeapK, uShadow, uRelief, uOutline;
+// Колодец в середине (насколько резко уходит вниз) и наклон хода: самое глубокое
+// место сдвинуто к краю — ход уходит под землю вбок, под нависающую стенку.
+uniform float uShaft;
+uniform vec2 uSlant;
+// Вытянутость норы вдоль хода (1 — круглая) и сколько комьев раскидано вокруг.
+uniform float uStretch, uScatterK;
 
 const vec3 L = vec3(-0.56, -0.62, 0.55);
-const float RELIEF = 0.75;
+#define RELIEF uRelief
 
 float hash(vec2 p) {
   p = fract(p * vec2(234.34, 435.345) + uSeed * 0.013);
@@ -282,15 +305,22 @@ float lumps(vec2 p, float scale, float keep) {
 
 // Высота, где земля разрыта (soil 0..1) и щели между комьями (gap: 1 — глубоко между ними).
 float height(vec2 p, out float soil, out float gap) {
-  float d = length(p);
-  vec2 dir = d > 1e-4 ? p / d : vec2(1.0, 0.0);
+  // Нора вытянута вдоль хода: расстояние считаем в сжатых по ходу координатах.
+  vec2 sd = length(uSlant) > 1e-4 ? normalize(uSlant) : vec2(1.0, 0.0);
+  vec2 pf = vec2(dot(p, sd) / uStretch, dot(p, vec2(-sd.y, sd.x)));
+  float d = length(pf);
+  vec2 dir = length(p) > 1e-4 ? normalize(p) : vec2(1.0, 0.0);
   // Край норы неровный. Шум — по точке, а не по направлению: иначе по стенке
   // бегут лучи от середины.
   float R = 1.0 + 0.3 * (fbm(p * 0.9 + uSeed * 0.37) - 0.5) + 0.08 * (noise(p * 3.5 + 3.0) - 0.5);
   float t = d / R;
   float h = 0.0;
+  // Середина воронки сдвинута наклоном хода; у края сдвига нет — край на месте.
+  float tc = length(pf - vec2(length(uSlant) / uStretch, 0.0) * (1.0 - min(t, 1.0))) / R;
   // Профиль воронки: у края полого (видно стенки), к середине круто вниз.
-  if (t < 1.0) h -= 1.5 * (1.0 - pow(t, 2.4)) * (0.92 + 0.16 * fbm(p * 3.0));
+  if (t < 1.0) h -= uDepth * (1.0 - pow(min(tc, 1.0), 2.4)) * (0.92 + 0.16 * fbm(p * 3.0));
+  // Колодец: дна не видно.
+  if (t < 1.0) h -= uShaft * smoothstep(0.55, 0.15, tc);
   // Валик по краю: выше со стороны горки.
   float toward = dot(dir, normalize(uHeap)) * 0.5 + 0.5;
   float rim = exp(-pow((d - R * 1.07) / (0.15 + 0.06 * toward), 2.0));
@@ -307,24 +337,24 @@ float height(vec2 p, out float soil, out float gap) {
   float clods = lumps(p, 3.4, 1.0) * inHeap;
   float fine = lumps(p * 1.07 + 3.3, 8.0, 0.85) * smoothstep(1.15, 0.45, k);
   float bump = max(clods * 0.34, fine * 0.13);
-  h += mound * 0.8 + bump + (fbm(p * 9.0) - 0.5) * 0.05 * mound;
+  h += (mound * 0.8 + bump + (fbm(p * 9.0) - 0.5) * 0.05 * mound) * uHeapK;
   gap = inHeap * (1.0 - smoothstep(0.0, 0.12, bump));
   // Дорожка просыпавшейся земли от норы к горке.
   vec2 ab = uHeap;
   float u = clamp(dot(p, ab) / dot(ab, ab), 0.0, 1.0);
   float lane = length(p - ab * u) / (0.55 + 0.25 * fbm(p * 2.5));
   float spill = smoothstep(1.0, 0.0, lane) * step(R * 0.9, d);
-  h += spill * (0.05 + 0.1 * lumps(p, 9.0, 0.7));
+  h += spill * (0.05 + 0.1 * lumps(p, 9.0, 0.7)) * uHeapK;
   // Редкие комья вокруг: гуще у норы и в сторону горки.
   float near = smoothstep(2.6, 1.0, d) * (0.35 + 0.65 * toward);
-  float scatter = lumps(p, 7.0, 0.18 * near) * step(R * 1.05, d) * step(1.05, k);
+  float scatter = lumps(p, 7.0, min(0.9, 0.18 * near * uScatterK)) * step(R * 1.05, d) * step(1.05, k);
   h += scatter * 0.14;
   // Где земля: нора с валиком, горка, дорожка, комья. Край крошится.
   float crumble = (noise(p * 14.0) - 0.5) * 0.12 + (noise(p * 31.0) - 0.5) * 0.06;
   float pitSoil = smoothstep(0.0, 0.07, R * (1.3 + 0.12 * toward) + crumble - d);
   // Подножие горки осыпается на пол: край рваный, с отдельными крошками.
-  float heapSoil = smoothstep(0.0, 0.07, 1.1 + crumble * 2.6 - k);
-  float laneSoil = smoothstep(0.0, 0.1, 0.9 + crumble * 2.0 - lane) * step(0.0, 1.0 - u * 0.95);
+  float heapSoil = smoothstep(0.0, 0.07, 1.1 + crumble * 2.6 - k) * step(0.05, uHeapK);
+  float laneSoil = smoothstep(0.0, 0.1, 0.9 + crumble * 2.0 - lane) * step(0.0, 1.0 - u * 0.95) * step(0.05, uHeapK);
   soil = max(max(pitSoil, heapSoil), max(laneSoil, step(0.02, scatter)));
   return h;
 }
@@ -372,7 +402,7 @@ void main() {
 
   // Глубина гасит свет понемногу: стенки видны, дно уходит в темноту.
   float depth = smoothstep(-0.1, -1.4, h);
-  float ao = mix(1.0, 0.1, pow(depth, 2.5));
+  float ao = mix(1.0, uDark, pow(depth, 2.5));
   // В щелях между комьями свет не достаёт.
   ao *= mix(1.0, 0.68, gap);
   // В тени норы не черно: небо светит сверху, и стенку видно.
@@ -381,7 +411,10 @@ void main() {
   col += vec3(0.05) * pow(max(dot(reflect(-l, n), vec3(0.0, 0.0, 1.0)), 0.0), 12.0) * lit * (1.0 - depth);
 
   // Тень рельефа на полу вокруг.
-  float floorShadow = (1.0 - lit) * 0.5 * (1.0 - soil);
+  float floorShadow = (1.0 - lit) * uShadow * (1.0 - soil);
+  // Контур по краю земли — как обводка у картинок карты.
+  float rimLine = smoothstep(0.02, 0.4, soil) * (1.0 - smoothstep(0.6, 0.99, soil)) * uOutline;
+  col = mix(col, uSoil * 0.12, min(1.0, rimLine * 1.6));
   float a = soil + (1.0 - soil) * floorShadow;
   gl_FragColor = vec4(col * soil, a);
 }`;
@@ -406,6 +439,37 @@ const MAX_SIDE = 1024;
 
 const rgb = (c) => new Float32Array([((c >> 16) & 255) / 255, ((c >> 8) & 255) / 255, (c & 255) / 255]);
 
+/**
+ * Виды нор. dug — прежняя: глубокая воронка с большой кучей и длинной тенью.
+ */
+export const STYLES = {
+  dug: { scale: 1, depth: 1.5, dark: 0.1, heap: 1, shadow: 0.5, relief: 0.75, outline: 0 },
+  soft: { scale: 0.85, depth: 0.85, dark: 0.42, heap: 0.55, shadow: 0.22, relief: 0.5, outline: 0 },
+  plain: { scale: 0.8, depth: 0.9, dark: 0.38, heap: 0, shadow: 0.2, relief: 0.5, outline: 0 },
+  shallow: { scale: 0.75, depth: 0.55, dark: 0.6, heap: 0.35, shadow: 0.15, relief: 0.4, outline: 0 },
+  mid: { scale: 0.9, depth: 1.15, dark: 0.22, heap: 0.6, shadow: 0.3, relief: 0.6, outline: 0 },
+  drawn: { scale: 0.9, depth: 1.1, dark: 0.25, heap: 0.55, shadow: 0.25, relief: 0.55, outline: 1 },
+  // Без дна: середина уходит в черноту, стенки у края видны.
+  hole: { scale: 0.85, depth: 1.3, dark: 0, heap: 0.45, shadow: 0.25, relief: 0.6, outline: 0, shaft: 1.6, slant: 0 },
+  tunnel: { scale: 0.85, depth: 1.3, dark: 0, heap: 0.45, shadow: 0.25, relief: 0.6, outline: 0, shaft: 1.6, slant: 0.4 },
+  bare: { scale: 0.8, depth: 1.3, dark: 0, heap: 0, shadow: 0.2, relief: 0.6, outline: 0, shaft: 1.6, slant: 0.3 },
+  tunnelDrawn: { scale: 0.85, depth: 1.3, dark: 0, heap: 0.45, shadow: 0.25, relief: 0.6, outline: 1, shaft: 1.6, slant: 0.4 },
+  // Семейство ходов с контуром: у каждой новой норы вид свой (по зерну).
+  spilled: { scale: 0.85, depth: 1.3, dark: 0, heap: 0, shadow: 0.25, relief: 0.6, outline: 1, shaft: 1.6, slant: 0.4, scatter: 3.5 },
+  long: { scale: 0.8, depth: 1.3, dark: 0, heap: 0.35, shadow: 0.25, relief: 0.6, outline: 1, shaft: 1.7, slant: 0.5, stretch: 1.45 },
+  narrow: { scale: 0.62, depth: 1.4, dark: 0, heap: 0.3, shadow: 0.2, relief: 0.6, outline: 1, shaft: 2, slant: 0.35, scatter: 1.5 },
+  mound: { scale: 0.8, depth: 1.3, dark: 0, heap: 0.85, shadow: 0.3, relief: 0.65, outline: 1, shaft: 1.6, slant: 0.4 },
+  wide: { scale: 1, depth: 1.2, dark: 0, heap: 0.2, shadow: 0.25, relief: 0.6, outline: 1, shaft: 1.5, slant: 0.3, stretch: 1.15, scatter: 2.5 }
+};
+
+/** Норы по умолчанию — ходы с контуром разного вида. */
+const TUNNELS = ["tunnelDrawn", "spilled", "long", "narrow", "mound", "wide"];
+
+/** Пробная картинка норы вида style в точке x, y (для сравнения видов). */
+export function previewPit(x, y, style, seed = 4242) {
+  return shadedPit({ x, y, size: 1, seed }, canvas.grid.size, STYLES[style]);
+}
+
 /** Нора картинкой: шейдер считает её один раз, дальше — обычный спрайт. */
 function pitSprite(b, grid) {
   try {
@@ -416,9 +480,9 @@ function pitSprite(b, grid) {
   }
 }
 
-function shadedPit(b, grid) {
+function shadedPit(b, grid, style = STYLES[b.style] ?? STYLES[TUNNELS[b.seed % TUNNELS.length]]) {
   const rnd = rng(b.seed);
-  const r = grid * 0.36 * Math.min(3, b.size ?? 1);
+  const r = grid * 0.36 * style.scale * Math.min(3, b.size ?? 1);
   const floor = groundColor(b.x, b.y);
   const soil = freshSoil(floor);
   const a = rnd() * Math.PI * 2;
@@ -433,7 +497,13 @@ function shadedPit(b, grid) {
     uHeapR: 0.85 + 0.2 * rnd(),
     uSeed: (b.seed % 997) + 0.5,
     uFloor: rgb(floor),
-    uSoil: rgb(soil)
+    uSoil: rgb(soil),
+    uShaft: style.shaft ?? 0,
+    uStretch: style.stretch ?? 1,
+    uScatterK: style.scatter ?? 1,
+    // Ход уходит прочь от кучи: землю выбрасывают назад.
+    uSlant: new Float32Array([-Math.cos(a) * (style.slant ?? 0), -Math.sin(a) * (style.slant ?? 0)]),
+    uDepth: style.depth, uDark: style.dark, uHeapK: style.heap, uShadow: style.shadow, uRelief: style.relief, uOutline: style.outline
   }));
   const rt = PIXI.RenderTexture.create({ width: side, height: side });
   canvas.app.renderer.render(mesh, { renderTexture: rt, clear: true });
@@ -458,22 +528,59 @@ function vectorPit(b, grid) {
   return sp;
 }
 
+/** Высота пола этажа; нора без этажа (старая запись) — на земле. */
+function floorOf(levelId) {
+  const e = levelId ? canvas.scene?.levels?.get(levelId)?.elevation : null;
+  const v = e?.base ?? e?.bottom;
+  return Number.isFinite(v) ? v : 0;
+}
+
+function clearPits() {
+  for (const l of layers.values()) if (!l.destroyed) l.destroy({ children: true, texture: true });
+  layers.clear();
+  sprites.clear();
+}
+
+const keyOf = (b) => `${b.x}:${b.y}:${b.seed}:${b.size ?? 1}:${b.level ?? ""}`;
+
+/**
+ * Норы по этажам: каждая лежит на полу своего этажа. С нижнего этажа норы верхних
+ * не видны (Foundry 14 при смене этажа перерисовывает холст — тогда и отбираем);
+ * нижние под верхним закрывает картинка его пола. Готовые норы не перерисовываются:
+ * новая нора — один новый спрайт.
+ */
 export function drawBurrows() {
-  if (layer && !layer.destroyed) layer.destroy({ children: true, texture: true });
-  layer = null;
-  if (!canvas.ready || !canvas.primary || !game.settings.get(MODULE_ID, "enabled")) return;
+  if (!canvas.ready || !canvas.primary || !game.settings.get(MODULE_ID, "enabled")) return clearPits();
   const list = canvas.scene?.flags?.[MODULE_ID]?.burrows ?? [];
-  if (!list.length) return;
-  layer = new PIXI.Container();
-  layer.name = `${MODULE_ID}.burrows`;
-  layer.eventMode = "none";
-  layer.elevation = 0;
-  layer.sortLayer = PITS;
-  layer.sort = 0;
+  if (!list.length) return clearPits();
+  const here = floorOf(canvas.level?.id);
+  const keep = new Set();
   const grid = canvas.grid.size;
-  for (const b of list) layer.addChild(pitSprite(b, grid));
-  canvas.primary.addChild(layer);
-  canvas.primary.sortDirty = true;
+  for (const b of list) {
+    const floor = floorOf(b.level);
+    if (floor > here) continue;
+    const key = keyOf(b);
+    keep.add(key);
+    if (sprites.has(key)) continue;
+    let layer = layers.get(floor);
+    if (!layer || layer.destroyed) {
+      layer = new PIXI.Container();
+      layer.name = `${MODULE_ID}.burrows`;
+      layer.eventMode = "none";
+      layer.elevation = floor;
+      layer.sortLayer = PITS;
+      layer.sort = 0;
+      layers.set(floor, layer);
+      canvas.primary.addChild(layer);
+      canvas.primary.sortDirty = true;
+    }
+    sprites.set(key, layer.addChild(pitSprite(b, grid)));
+  }
+  for (const [key, sp] of sprites) {
+    if (keep.has(key)) continue;
+    sp.destroy({ texture: true, baseTexture: true });
+    sprites.delete(key);
+  }
 }
 
 /* ------------------------------ Хуки ------------------------------ */
@@ -486,10 +593,7 @@ export function registerBurrows() {
     // Картинки пола могут догрузиться позже холста: цвет возьмём, когда всё на месте.
     setTimeout(() => drawBurrows(), 0);
   });
-  Hooks.on("canvasTearDown", () => {
-    if (layer && !layer.destroyed) layer.destroy({ children: true, texture: true });
-    layer = null;
-  });
+  Hooks.on("canvasTearDown", () => clearPits());
   Hooks.on("updateScene", (scene, changes) => {
     if (scene !== canvas.scene) return;
     const f = changes.flags?.[MODULE_ID];

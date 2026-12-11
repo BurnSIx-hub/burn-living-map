@@ -360,7 +360,10 @@ export function registerRing() {
   });
   game.keybindings.register(MODULE_ID, "ring", {
     name: "BLM.Ring.Key", hint: "BLM.Ring.KeyHint",
-    editable: [{ key: "KeyY" }],
+    // T — как «время». Ядро на T берёт в цель токен под курсором; нет токена — открываются часы.
+    editable: [{ key: "KeyT" }],
+    // После ядра: сперва «цель», и только если она не взяла клавишу — часы.
+    precedence: CONST.KEYBINDING_PRECEDENCE.DEFERRED,
     restricted: true,
     onDown: () => { toggleRing(); return true; }
   });
