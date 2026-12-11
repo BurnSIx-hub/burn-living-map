@@ -77,13 +77,13 @@ Foundry lighting, so it shows at night too, and fog of war hides it.
 
 ## Weather and time-of-day ring
 
-The GM presses **Y** (rebind it in "Configure Controls") and a ring opens under the cursor. Time of day sits at the top; clear, clouds, fog, rain, storm, snow and wind go around it. Hover a sector for its name.
+The GM presses **T** away from tokens (over a token T still targets it; rebind in "Configure Controls") and a ring opens under the cursor. Time of day sits at the top; clear, clouds, fog, rain, storm, snow and wind go around it. Hover a sector for its name.
 
 - **Time of day** — an ordinary clock face: drag the hand or scroll the wheel (5-minute steps by mouse, 15 by wheel). The sky band around the edge shows which half of the day it is: it runs clockwise from the mark at 12, with a sunrise or sunset icon at 6. Time sets the scene darkness: light by day, dusk from 17:30 to 20:30, dawn from 5:00 to 7:30. The ring does not touch Foundry world time.
 - **Weather** — a strength scale from 0 to 100 %. Rain, storm, snow and fog are the scene's core weather, and strength dims it; 0 % removes it. Clouds are Wild Canvas cloud shadows, wind is the wind in the treetops.
 - **Clear** — one click removes weather and clouds.
 
-Everything is saved to the scene, so players see the same. Close it with Y again, Esc or a click outside the ring. The clock format (23:00 or 11:00 PM) is in the Wild Canvas window, Scene tab.
+Everything is saved to the scene, so players see the same. Close it with T again, Esc or a click outside the ring. The clock format (23:00 or 11:00 PM) is in the Wild Canvas window, Scene tab.
 
 ## Weather on the ground
 

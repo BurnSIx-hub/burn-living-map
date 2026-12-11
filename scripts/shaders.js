@@ -44,6 +44,8 @@ uniform float uPass, uNight;
 uniform sampler2D uMap;
 uniform vec4 uMapRect;
 uniform float uHasMap;
+// Область на этаже выше самого нижнего (у воды и лавы, см. floorUniforms в main.js).
+uniform float uUpper;
 uniform vec2 uCenter;
 uniform vec2 uFishSeed;
 uniform float uFishKind;
@@ -275,6 +277,9 @@ vec4 school(vec2 p, float t) {
 void main() {
   float m = mask();
   if (m < 0.01) discard;
+  // Верхний этаж, где пола нет и сквозь него видна вода нижнего: та рисуется своей
+  // областью. Иначе обе воды ложились одна на другую — двойные блики, тени и пена.
+  if (uUpper > 0.5 && uHasMap > 0.5 && mapAt4(vPos).a < 0.5) discard;
   vec2 p0 = vPos / uGrid;
   float t = uTime * uSpeed;
   // Течение сносит весь узор воды: клеток в секунду, по направлению uDrift.
@@ -306,7 +311,9 @@ void main() {
   vec4 here4 = mapAt4(vPos);
   if (uHasMap > 0.5 && here4.a > 0.95) {
     vec3 here = here4.rgb;
-    vec2 rip = warp * 0.1;
+    // На стоячей воде — лёгкая дрожь: при сдвиге 0,1 клетки прожилки самой картинки
+    // плыли, двоились и резали друг друга.
+    vec2 rip = warp * (cur > 0.01 ? 0.1 : 0.035);
     vec3 base;
     if (cur > 0.01) {
       float L = 1.6;
@@ -339,7 +346,9 @@ void main() {
   }
   // Блики на дне видны на мелководье; в открытом море на ходу дна не видно.
   float bottom = 1.0 - smoothstep(0.0, 0.5, cur);
-  if (bottom > 0.0) o.rgb += vec3(0.85, 1.0, 1.0) * caustic(p * 1.25 + warp * 0.6, t * 0.6 + 23.0) * 0.4 * deep * uCaustic * bottom;
+  // У воды с карты свой рисунок бликов: свои поверх него тише, чтобы две сетки не спорили.
+  float ownMap = step(0.5, uHasMap) * step(0.95, here4.a);
+  if (bottom > 0.0) o.rgb += vec3(0.85, 1.0, 1.0) * caustic(p * 1.25 + warp * 0.6, t * 0.6 + 23.0) * 0.4 * mix(1.0, 0.35, ownMap) * deep * uCaustic * bottom;
   float glint = pow(noise(p * 9.0 + vec2(t * 1.5, -t)) * noise(p * 14.0 - vec2(t, t * 1.3)), 5.0);
   o.rgb += vec3(1.0) * smoothstep(0.25, 0.5, glint) * 0.3 * deep * uGlint;
   // Пена у берега: в узкой полосе края маски, бегущими волнами и клочьями — не

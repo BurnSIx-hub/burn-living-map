@@ -265,14 +265,34 @@ function watchSurfaces() {
   };
 }
 
-/** Створка двери — на землю (высота 0, поверх пола, под токенами). */
+/**
+ * Пол этажа, к которому принадлежит стена: низ самого нижнего из её уровней.
+ * Стена без уровней (или сцена без них) — на земле, 0.
+ */
+function doorFloor(mesh) {
+  const doc = mesh.object?.document;
+  const scene = doc?.parent;
+  let floor = Infinity;
+  for (const id of doc?.levels ?? []) {
+    const e = scene?.levels?.get(id)?.elevation;
+    const base = e?.base ?? e?.bottom;
+    if (Number.isFinite(base)) floor = Math.min(floor, base);
+  }
+  return Number.isFinite(floor) ? floor : 0;
+}
+
+/**
+ * Створка двери — на пол своего этажа (поверх пола, под токенами). Раньше всегда
+ * на 0: на верхнем этаже створка уходила под его картинку и дверь казалась нарисованной.
+ */
 function sinkDoor(mesh) {
+  const floor = doorFloor(mesh);
   for (const pos of [mesh._closedPosition, mesh._animatedPosition]) {
     if (!pos) continue;
-    pos.elevation = 0;
+    pos.elevation = floor;
     pos.sort = Infinity;
   }
-  mesh.elevation = 0;
+  mesh.elevation = floor;
   mesh.sort = Infinity;
 }
 

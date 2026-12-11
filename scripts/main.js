@@ -425,6 +425,12 @@ const MAPPED = new Set(["water", "lava"]);
  * обходится без неё.
  */
 function floorUniforms(level) {
+  const bottoms = [...(canvas.scene?.levels ?? [])].map((l) => l.elevation?.bottom ?? 0);
+  const uUpper = level && bottoms.length > 1 && (level.elevation?.bottom ?? 0) > Math.min(...bottoms) ? 1 : 0;
+  return { ...floorMap(level), uUpper };
+}
+
+function floorMap(level) {
   const none = { uMap: PIXI.Texture.EMPTY, uMapRect: new Float32Array([0, 0, 1, 1]), uHasMap: 0 };
   try {
     const src = level?.background?.src ?? canvas.scene?.background?.src;
