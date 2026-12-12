@@ -228,6 +228,7 @@
   "BLM.Machine.Cooling_Unit_A": "Cooling unit: spinning fans",
   "BLM.Machine.Server_Rack_A": "Server rack (black): blinking lights",
   "BLM.Machine.Server_Rack_B": "Server rack (white): blinking lights",
+  "BLM.Machine.Signal_Beacon_Arcane_A": "Signal beacon: arcs from lens to ring",
   "BLM.Machine.Hint": "For Cartographer cyberpunk set images: fan and light positions are taken from them.",
   "BLM.Effect.rift": "Rift",
   "BLM.Effect.RiftHint": "A tear in reality right in the floor: the gap runs along the long side of the region, a starry void inside, cracks and time ripples around. Nothing needs to be painted on the map. The “Rift” macro places them faster.",

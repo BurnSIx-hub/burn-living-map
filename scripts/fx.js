@@ -95,9 +95,6 @@ export function effectsOf(region) {
 /** Есть ли у области один из этих эффектов. */
 export const hasEffect = (region, names) => effectsOf(region).some((s) => names.includes(s.effect));
 
-/** Первый из этих эффектов у области или `undefined`. */
-export const effectAmong = (region, names) => effectsOf(region).find((s) => names.includes(s.effect))?.effect;
-
 /** Звуки внутри области: `{ id, region, place, f }`. */
 export function placesOf(region) {
   const list = [];
@@ -107,6 +104,26 @@ export function placesOf(region) {
   const f = region?.flags?.[MODULE_ID];
   if (!list.length && f?.place) list.push({ id: `${region.id}.place`, region, place: f.place, f });
   return list;
+}
+
+/**
+ * Звать `then`, когда на сцене могла появиться, пропасть или сдвинуться область с одним из
+ * этих эффектов. Ползунки и чужие области (шаблоны, ауры токенов) не в счёт.
+ */
+export function watchEffects(names, then) {
+  for (const hook of ["createRegion", "updateRegion", "deleteRegion"]) {
+    Hooks.on(hook, (region, changes) => {
+      if (region.parent !== canvas.scene) return;
+      const flags = hook === "updateRegion" ? changes.flags?.[MODULE_ID] : null;
+      if (hasEffect(region, names) || flags && ("effect" in flags || "-=effect" in flags)) then();
+    });
+  }
+  for (const hook of ["createRegionBehavior", "updateRegionBehavior", "deleteRegionBehavior"]) {
+    Hooks.on(hook, (behavior, changes) => {
+      if (behavior.type !== FX_TYPE || behavior.parent?.parent !== canvas.scene) return;
+      if (hook !== "updateRegionBehavior" || "disabled" in changes || "effect" in (changes.system ?? {})) then();
+    });
+  }
 }
 
 /* ------------------------------ Перевод старых пометок ------------------------------ */

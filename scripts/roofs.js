@@ -129,7 +129,11 @@ function shapeOf(tile) {
       if (inRings(rings, q)) inner.push(q);
     }
   }
-  const shape = { sig, rings, rim: rimOf(rings), box, inner };
+  // Край — вперемешку пачками: хватает одной видной точки, и чаще всего она в первой же.
+  const rim = rimOf(rings);
+  const n = Math.ceil(rim.length / 8);
+  const rims = Array.from({ length: n }, (_, i) => rim.filter((_p, k) => k % n === i));
+  const shape = { sig, rings, rims, box, inner };
   shapes.set(tile, shape);
   return shape;
 }
@@ -170,16 +174,18 @@ export function opened(tile) {
  * улицы, модуль дорисовывает в поле зрения, и туман войны помнит место под ней
  * как разведанное. Мастер без поля зрения открывает крыши как в ядре. */
 function keepTokenOpened(open) {
-  if (!open.size || !canvas.effects.visionSources.some((s) => s.active)) return;
+  const removed = [];
+  if (!open.size || !canvas.effects.visionSources.some((s) => s.active)) return removed;
   const tiles = roofs();
-  if (!tiles.length) return;
+  if (!tiles.length) return removed;
   const tokens = canvas.tokens._getOccludableTokens?.() ?? [];
   for (const s of [...open]) {
     if (!tiles.some((t) => under(t, s) * 2 > shapeOf(t).inner.length)) continue;
     const tree = s.region.polygonTree;
     const below = tokens.some((t) => t.document.elevation < s.elevation && t.bounds.intersects(s.region.bounds) && t.document.getOcclusionTestPoints().some((p) => tree.testPoint(p)));
-    if (!below) open.delete(s);
+    if (!below && open.delete(s)) removed.push(s);
   }
+  return removed;
 }
 
 /** Точка сцены под крышей (по контуру, дворы — снаружи). */
@@ -203,6 +209,7 @@ function drawRoof(sight, rings) {
 }
 
 function drawSeenRoofs(group) {
+  shut = null;
   const sight = group.vision?.sight;
   if (!sight) return;
   const sources = [...canvas.effects.visionSources].filter((s) => s.active && !s.isPreview && !s.isBlinded);
@@ -213,13 +220,25 @@ function drawSeenRoofs(group) {
     const sh = shapeOf(tile);
     // Крыша далеко за линией взгляда всех токенов — край не проверяем.
     if (reach.length && !reach.some((b) => b.intersects(sh.box))) continue;
-    if (sh.rim.length && canvas.visibility.testVisibility(sh.rim, { tolerance: 0 })) drawRoof(sight, sh.rings);
+    if (sh.rims.some((part) => canvas.visibility.testVisibility(part, { tolerance: 0 }))) drawRoof(sight, sh.rings);
   }
 }
 
-/** Обе стороны двери (на полклетки от неё) под непрозрачной крышей. */
+/** Закрытые крыши: Foundry спрашивает о каждой двери подряд, список на всех один в кадр. */
+let shut = null, shutAt = -1;
+function closedRoofs() {
+  const now = canvas.app.ticker.lastTime;
+  if (!shut || shutAt !== now) {
+    shut = roofs().filter((t) => !opened(t));
+    shutAt = now;
+  }
+  return shut;
+}
+
+/** Обе стороны двери (на полклетки от неё) под непрозрачной крышей, что выше её пола. */
 function underRoof(wall) {
-  const list = roofs().filter((t) => !opened(t));
+  const floor = floorOf(wall.document);
+  const list = closedRoofs().filter((t) => !t.mesh?.destroyed && t.document.elevation > floor);
   if (!list.length) return false;
   const [x, y] = wall.midpoint;
   const ray = wall.toRay();
@@ -242,6 +261,9 @@ function watchOcclusion() {
   canvas.perception.update({ refreshVision: true });
 }
 
+/** Поверхности, что `keepTokenOpened` убрал в прошлый раз. */
+let removed = [];
+
 /** Поверхности открылись или закрылись (Alt, мышь, фишка) — поле зрения
  * пересчитать в том же проходе: до следующей проверки по таймеру открытая крыша
  * оставалась бы дорисованной в нём, и игрок на миг видел бы дом насквозь. */
@@ -250,9 +272,11 @@ function watchSurfaces() {
   const base = mask?._updateOccludedSurfaces;
   if (!base) return;
   mask._updateOccludedSurfaces = function (flags, ...rest) {
+    // Ядро сравнивает «было — стало»: вернуть убранное нами, иначе каждый раз — новый расчёт света.
+    for (const s of removed) this.occludedSurfaces.add(s);
     const out = base.call(this, flags, ...rest);
     try {
-      keepTokenOpened(this.occludedSurfaces);
+      removed = keepTokenOpened(this.occludedSurfaces);
       const state = roofState();
       if (state !== lastState) {
         lastState = state;
@@ -269,8 +293,7 @@ function watchSurfaces() {
  * Пол этажа, к которому принадлежит стена: низ самого нижнего из её уровней.
  * Стена без уровней (или сцена без них) — на земле, 0.
  */
-function doorFloor(mesh) {
-  const doc = mesh.object?.document;
+function floorOf(doc) {
   const scene = doc?.parent;
   let floor = Infinity;
   for (const id of doc?.levels ?? []) {
@@ -286,7 +309,7 @@ function doorFloor(mesh) {
  * на 0: на верхнем этаже створка уходила под его картинку и дверь казалась нарисованной.
  */
 function sinkDoor(mesh) {
-  const floor = doorFloor(mesh);
+  const floor = floorOf(mesh.object?.document);
   for (const pos of [mesh._closedPosition, mesh._animatedPosition]) {
     if (!pos) continue;
     pos.elevation = floor;
@@ -306,10 +329,16 @@ export function registerRoofs() {
       sinkDoor(this);
       return out;
     };
+    // Открытую «опускающуюся» дверь ядро после анимации кладёт на высоту 0 — тоже на пол этажа.
+    const refresh = DoorMesh.prototype.refresh;
+    DoorMesh.prototype.refresh = function (...args) {
+      if (this._animatedPosition?.elevation === 0) this._animatedPosition.elevation = floorOf(this.object?.document);
+      return refresh.apply(this, args);
+    };
   }
 
   Hooks.on("visibilityRefresh", drawSeenRoofs);
-  Hooks.on("canvasReady", () => { lastState = ""; });
+  Hooks.on("canvasReady", () => { lastState = ""; removed = []; shut = null; });
   watchSurfaces();
 
   const DoorControl = foundry.canvas.containers.DoorControl;

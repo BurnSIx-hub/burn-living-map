@@ -15,6 +15,8 @@
 // по краю циферблата: от шва у 12 по часовой стрелке до него же; у 6 — рассвет или закат.
 // Формат табло — настройка `timeFormat` этого компьютера: 0 — 24 ч, 1 — 12 ч.
 
+import { opt } from "./settings.js";
+
 const MODULE_ID = "burn-living-map";
 const ROOT_ID = "blm-ring";
 const loc = (k) => game.i18n.localize(`BLM.Ring.${k}`);
@@ -53,7 +55,7 @@ function skyAt(h) {
 }
 
 /** Темнота сцены в час h: 0 днём, 1 ночью, рассвет 5:00–7:30, закат 17:30–20:30. */
-export function darknessAt(h) {
+function darknessAt(h) {
   const ss = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
   return h < 12 ? 1 - ss(5, 7.5, h) : ss(17.5, 20.5, h);
 }
@@ -90,14 +92,13 @@ function sceneValue(id) {
   const s = SECT.find((q) => q.id === id);
   if (id === "time") return sceneHour();
   if (id === "clouds") return Math.round(Number(flag("clouds") ?? 0) * 100);
-  if (id === "wind") return Math.round(game.settings.get(MODULE_ID, "treeWind") / 2.5 * 100);
+  if (id === "wind") return Math.round(opt("treeWind") / 2.5 * 100);
   if (s?.weather?.includes(canvas.scene?.weather)) return Math.round(Number(flag("weatherPower") ?? 1) * 100);
   return 0;
 }
 
 /** Записать значение сектора в сцену (или в настройку ветра). */
-async function commit(id, value) {
-  const scene = canvas.scene;
+async function commit(id, value, scene = canvas.scene) {
   if (!scene || !game.user.isGM) return;
   const s = SECT.find((q) => q.id === id);
   if (id === "time") {
@@ -138,7 +139,7 @@ class Ring {
   constructor(x, y) {
     this.x = Math.min(Math.max(x, RO + 8), innerWidth - RO - 8);
     this.y = Math.min(Math.max(y, RO + 8), innerHeight - RO - 8);
-    this.sceneId = canvas.scene?.id;
+    this.scene = canvas.scene;
     this.wheelAcc = 0;
     this.mode = "time";
     this.value = sceneValue("time");
@@ -147,7 +148,7 @@ class Ring {
     this.build();
   }
 
-  get format() { return Number(game.settings.get(MODULE_ID, "timeFormat")) === 1 ? 12 : 24; }
+  get format() { return Number(opt("timeFormat")) === 1 ? 12 : 24; }
 
   build() {
     const root = this.root = document.createElement("div");
@@ -250,7 +251,7 @@ class Ring {
     this.flush();
     this.mode = id;
     this.value = sceneValue(id);
-    if (id === "clear") commit("clear");
+    if (id === "clear") commit("clear", 0, this.scene);
     this.draw();
   }
 
@@ -296,7 +297,7 @@ class Ring {
     if (this.drag !== e.pointerId) return;
     this.drag = null;
     this.draw();
-    commit(this.mode, this.value);
+    commit(this.mode, this.value, this.scene);
   }
 
   #onWheel(e) {
@@ -313,7 +314,7 @@ class Ring {
     this.draw();
     // Колесо крутят сериями — пишем в сцену, когда серия кончилась.
     clearTimeout(this.wheelTimer);
-    this.wheelTimer = setTimeout(() => { this.wheelTimer = null; commit(this.mode, this.value); }, 400);
+    this.wheelTimer = setTimeout(() => { this.wheelTimer = null; commit(this.mode, this.value, this.scene); }, 400);
   }
 
   /** Дописать в сцену недописанное колесом. */
@@ -321,7 +322,7 @@ class Ring {
     if (!this.wheelTimer) return;
     clearTimeout(this.wheelTimer);
     this.wheelTimer = null;
-    commit(this.mode, this.value);
+    commit(this.mode, this.value, this.scene);
   }
 
   close() {
@@ -344,7 +345,7 @@ export function closeRing() {
   game.tooltip?.deactivate?.();
 }
 
-export function toggleRing() {
+function toggleRing() {
   if (ring) closeRing();
   else openRing();
 }
@@ -379,7 +380,7 @@ export function registerRing() {
   // закрывается, только когда на холсте другая сцена.
   Hooks.on("canvasReady", () => {
     applyPower();
-    if (ring && ring.sceneId !== canvas.scene?.id) closeRing();
+    if (ring && ring.scene !== canvas.scene) closeRing();
   });
   // Сила погоды: эффекты ядра строятся сразу после этого хука — гасим их следом.
   Hooks.on("initializeWeatherEffects", () => queueMicrotask(() => applyPower()));
@@ -387,6 +388,6 @@ export function registerRing() {
     if (scene !== canvas.scene) return;
     if (foundry.utils.hasProperty(changes, `flags.${MODULE_ID}.weatherPower`)) applyPower();
     // Сцену поменял кто-то другой (или окно сцены) — кольцо показывает новое.
-    if (ring && !ring.drag && !ring.wheelTimer) { ring.value = sceneValue(ring.mode); ring.draw(); }
+    if (ring && ring.drag === null && !ring.wheelTimer) { ring.value = sceneValue(ring.mode); ring.draw(); }
   });
 }

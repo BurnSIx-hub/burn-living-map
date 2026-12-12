@@ -12,10 +12,13 @@
 // Дым остаётся у шейдера FIRE (shaders.js): с `uCamp` 1 он рисует только дым.
 // Кадры не загрузились или шейдер не собрался — костёр рисуется по-старому.
 
+import { ownTexture } from "./tiles.js";
+
 const MODULE_ID = "burn-living-map";
 const DIR = `modules/${MODULE_ID}/assets/fire`;
 /** Кадров в ленте, в секунду, и сетка атласа. */
-export const FRAMES = 127, FPS = 30, COLS = 12, ROWS = 11;
+const FRAMES = 127, COLS = 12, ROWS = 11;
+export const FPS = 30;
 /** Очаг меньше и больше этого, клетки: радиус внутри камней. */
 const R_MIN = 0.3, R_MAX = 3;
 /** Доля полуразмера области, что приходится на огонь внутри камней. */
@@ -27,7 +30,7 @@ const REACH = 4.2, HEARTH = 1.6, HAZE = 3;
 
 /* ------------------------------ Шейдеры ------------------------------ */
 
-export const PRECISION = `
+const PRECISION = `
 #ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;
 #else
@@ -289,7 +292,8 @@ void main() { gl_FragColor = vec4(texture2D(uScene, vUv).rgb, 1.0); }`;
 
 /* ------------------------------ Искры ------------------------------ */
 
-export const SLOTS = 3, SEG = 8, EVERY = 2.6;
+const SEG = 8, EVERY = 2.6;
+export const SLOTS = 3;
 const BURST = 96, CHIP = 6, EMITTERS = 44, PER = 12, DRAFT = 80;
 
 /** Откуда стреляют поленья и где тлеют угли: места на своём очаге, в радиусах. */
@@ -566,7 +570,7 @@ export function checkShaders(list) {
 
 async function load() {
   checkShaders([["campfire", CAMP], ["hearth", HEARTH_FRAG], ["haze", HAZE_FRAG], ["copy", COPY_FRAG], ["sparks", SPARK_FRAG]]);
-  const tex = (n) => foundry.canvas.loadTexture(`${DIR}/${n}.webp`);
+  const tex = (n) => ownTexture(`${DIR}/${n}.webp`);
   const [lines, body, gas, glow, day, light, ember] = await Promise.all([
     grey("lines", true), grey("body"), grey("gas"), grey("glow"), tex("hearth_day"), tex("hearth_light"), tex("hearth_ember")
   ]);
@@ -591,6 +595,8 @@ export const campfireFailed = () => failed;
 // пропадал. Марево правит саму текстуру: запасной путь отрисовки группы (CachedContainer)
 // зовётся сразу после неё — куски вокруг костров копируются и ложатся обратно со сдвигом.
 let air = null, spare = null;
+/** Сколько кадров подряд гнуть было нечего. */
+let idle = 0;
 
 export function openAir() {
   if (air && !air.destroyed) return air;
@@ -613,7 +619,16 @@ function closeAir() {
 
 function warp(renderer) {
   const list = air && !air.destroyed ? air.children.filter((m) => m.visible) : [];
-  if (!list.length) return;
+  if (!list.length) {
+    // Марева давно не видно: текстура во весь экран без дела не нужна, понадобится — `needAir` заведёт новую.
+    if (++idle === 120) setTimeout(() => {
+      if (idle < 120 || !spare) return;
+      canvas.primary?.removeRenderTexture(spare);
+      spare = null;
+    }, 0);
+    return;
+  }
+  idle = 0;
   const scene = canvas.primary.renderTexture;
   for (const m of list) {
     m.blmCopy.shader.uniforms.uScene = scene;
@@ -633,6 +648,7 @@ function warp(renderer) {
 /** Запасная текстура — только пока есть что гнуть. */
 export function needAir() {
   if (!spare) {
+    idle = 0;
     spare = canvas.primary.createRenderTexture({ renderFunction: warp, clearColor: [0, 0, 0, 1] });
     spare.baseTexture.scaleMode = PIXI.SCALE_MODES.LINEAR;
   }
@@ -670,7 +686,7 @@ export function makeCampfire(region, { level, cut, bounds, center, radius, grid,
     uGrid: grid, uR: R, uCenter, uTime: 0, uNight: 0, uWind: 210, uStrength: 1, uFlame: 1, uLit: 0, uScreen: screen,
     uPop: pop, uPopB: popB, uDepth: PIXI.Texture.EMPTY, uDepthAt: 0
   };
-  const fire = { R, grid, level, at, pop, popB, screen, k, phase: phaseOf(region.id), rate: Math.min(1.25, Math.max(0.6, Math.pow(0.62 / R, 0.3))), calm: !!game.settings.get("core", "photosensitiveMode"), meshes: [], elevation: level?.elevation?.bottom ?? 0, looks: {}, lit: 0, look: -1e6 };
+  const fire = { R, grid, level, at, pop, popB, screen, k, phase: phaseOf(region.id), rate: Math.min(1.25, Math.max(0.6, Math.pow(0.62 / R, 0.3))), calm: !!game.settings.get("core", "photosensitiveMode"), meshes: [], elevation: level?.elevation.base ?? 0, looks: {}, lit: 0, look: -1e6 };
 
   const add = (parent, geometry, vert, frag, uniforms, opts = {}) => {
     const mesh = new PIXI.Mesh(geometry, PIXI.Shader.from(vert, frag, { ...base, ...uniforms }));

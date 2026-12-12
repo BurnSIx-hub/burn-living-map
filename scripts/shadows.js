@@ -12,7 +12,10 @@
 //
 // Тень видна только на этом компьютере и выключается в настройках («Тени предметов»).
 
+import { once } from "./clock.js";
 import { bakeTexture, placeBaked } from "./hover.js";
+import { watchTiles, seenAlpha } from "./tiles.js";
+import { opt } from "./settings.js";
 
 const MODULE_ID = "burn-living-map";
 /** Силуэт тени считается в столько точек на клетку: тень мягкая, подробности ей ни к чему. */
@@ -22,6 +25,8 @@ const BAKE_PER_CELL = 32;
 const shades = new Map();
 /** Запечённые силуэты: ключ — картинка и размытие. */
 const bakes = new Map();
+/** Какие-то силуэты могли освободиться. */
+let stale = false;
 let ticking = false;
 
 /** Есть ли у тайла тень от солнца. */
@@ -49,7 +54,7 @@ function layers(s) {
 }
 
 function enabled() {
-  return game.settings.get(MODULE_ID, "enabled") && game.settings.get(MODULE_ID, "objectShadows");
+  return opt("enabled") && opt("objectShadows");
 }
 
 function forget(id) {
@@ -57,17 +62,29 @@ function forget(id) {
   if (!s) return;
   for (const sp of s.sprites) if (!sp.destroyed) sp.destroy();
   shades.delete(id);
+  stale = true;
 }
 
-export function clearShadows() {
+function clearShadows() {
   for (const id of [...shades.keys()]) forget(id);
-  for (const b of bakes.values()) b.rt.destroy(true);
-  bakes.clear();
+  sweep();
+}
+
+/** Освободить силуэты, которых не держит ни одна тень: тайл сменил размер или картинку. */
+function sweep() {
+  stale = false;
+  const used = new Set();
+  for (const sh of shades.values()) for (const b of sh.bakes) used.add(b);
+  for (const [key, b] of bakes) {
+    if (used.has(b)) continue;
+    b.rt.destroy(true);
+    bakes.delete(key);
+  }
 }
 
 export function rebuildShadows() {
   for (const id of [...shades.keys()]) forget(id);
-  if (!canvas.ready || !canvas.tiles) return;
+  if (!canvas.ready || !canvas.tiles || !enabled()) return sweep();
   for (const tile of canvas.tiles.placeables) addShadow(tile);
 }
 
@@ -83,7 +100,7 @@ export function addShadow(tile) {
     canvas.primary.addChild(sp);
     return sp;
   });
-  shades.set(tile.id, { tile, sprites, layers: ls, sortedFor: null });
+  shades.set(tile.id, { tile, sprites, layers: ls, bakes: [], tex: null, perCell: 0, sortedFor: null });
   if (!ticking) {
     canvas.app.ticker.add(follow);
     ticking = true;
@@ -110,6 +127,7 @@ function follow() {
   if (!shades.size || !canvas.ready) {
     canvas.app?.ticker.remove(follow);
     ticking = false;
+    if (stale) sweep();
     return;
   }
   const grid = canvas.grid.size;
@@ -120,14 +138,21 @@ function follow() {
     const mesh = sh.tile.mesh;
     if (!mesh || mesh.destroyed) continue;
     const tex = mesh.texture;
-    const shown = mesh.visible && mesh.renderable !== false && sh.tile.visible !== false && tex?.valid;
+    const shown = mesh.visible && sh.tile.visible !== false && tex?.valid;
     const doc = sh.tile.document;
     const perCell = (tex?.orig?.width ?? tex?.width ?? 1) / Math.max(Math.abs(doc.width) / grid, 0.1);
+    if (shown && (sh.tex !== tex || sh.perCell !== perCell)) {
+      sh.tex = tex;
+      sh.perCell = perCell;
+      if (sh.bakes.length) stale = true;
+      sh.bakes = sh.layers.map((l) => baked(tex, perCell, l.blur));
+    }
+    const alpha = shown ? seenAlpha(mesh) : 0;
     sh.sprites.forEach((sp, i) => {
       if (sp.destroyed) return;
       if (!shown) { sp.visible = false; return; }
       const l = sh.layers[i];
-      const b = baked(tex, perCell, l.blur);
+      const b = sh.bakes[i];
       placeBaked(sp, b, mesh.anchor.x, mesh.anchor.y);
       sp.position.set(mesh.position.x + ux * l.dist * grid, mesh.position.y + uy * l.dist * grid);
       sp.rotation = mesh.rotation;
@@ -135,11 +160,12 @@ function follow() {
       sp.elevation = mesh.elevation;
       sp.sortLayer = mesh.sortLayer;
       sp.sort = (mesh.sort ?? 0) - 0.5;
-      sp.alpha = l.opacity * (mesh.alpha ?? 1);
+      sp.alpha = l.opacity * alpha;
       sp.visible = true;
     });
     if (sh.sortedFor !== mesh) { canvas.primary.sortDirty = true; sh.sortedFor = mesh; }
   }
+  if (stale) sweep();
 }
 
 export function registerShadows() {
@@ -149,23 +175,11 @@ export function registerShadows() {
     onChange: () => rebuildShadows()
   });
   Hooks.on("canvasReady", () => rebuildShadows());
-  Hooks.on("canvasTearDown", () => {
-    for (const sh of shades.values()) for (const sp of sh.sprites) if (!sp.destroyed) sp.destroy();
-    shades.clear();
-    for (const b of bakes.values()) b.rt.destroy(true);
-    bakes.clear();
-  });
-  for (const hook of ["createTile", "updateTile", "deleteTile"]) {
-    Hooks.on(hook, (doc) => {
-      if (doc.parent === canvas.scene) setTimeout(() => rebuildShadows(), 0);
-    });
-  }
+  Hooks.on("canvasTearDown", () => clearShadows());
+  watchTiles({ wants: shadowOf, has: (id) => shades.has(id), drop: forget, add: addShadow });
   // Солнце сменили у сцены — тени заново.
+  const again = once(() => rebuildShadows());
   Hooks.on("updateScene", (doc, change) => {
-    if (doc === canvas.scene && foundry.utils.hasProperty(change, `flags.${MODULE_ID}.shadows`)) setTimeout(() => rebuildShadows(), 0);
-  });
-  // Только что созданный тайл получает меш позже createTile — ловим отрисовку.
-  Hooks.on("drawTile", (tile) => {
-    if (tile.document?.parent === canvas.scene && shadowOf(tile.document) && !shades.has(tile.id)) setTimeout(() => rebuildShadows(), 0);
+    if (doc === canvas.scene && foundry.utils.hasProperty(change, `flags.${MODULE_ID}.shadows`)) again();
   });
 }

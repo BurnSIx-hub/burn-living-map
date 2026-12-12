@@ -15,6 +15,8 @@
 import { wind } from "./wind.js";
 import { opened as roofOpened } from "./roofs.js";
 import { simTime } from "./clock.js";
+import { watchTiles, onScreen } from "./tiles.js";
+import { opt } from "./settings.js";
 
 const MODULE_ID = "burn-living-map";
 /** Сторона текстуры дыма и сколько клеток она покрывает (труба — посередине). */
@@ -31,7 +33,7 @@ const roofs = new Map();
 let puffTex = null;
 let ticking = false;
 
-const on = () => game.settings.get(MODULE_ID, "enabled");
+const on = () => opt("enabled");
 
 function hash(n) {
   const s = Math.sin(n * 127.1 + 311.7) * 43758.5453;
@@ -78,9 +80,8 @@ function buildOne(tile, [x, y, size], n) {
   for (let i = 0; i < PUFFS; i++) {
     const s = new PIXI.Sprite(tex);
     s.anchor.set(0.5);
-    s.rotation = hash(i * 9.1 + seed * 50) * Math.PI * 2;
     root.addChild(s);
-    puffs.push({ s, phase: i / PUFFS + hash(i + seed * 30) * 0.06, spin: (hash(i * 2.3 + seed) - 0.5) * 0.5 });
+    puffs.push({ s, turn: hash(i * 9.1 + seed * 50) * Math.PI * 2, phase: i / PUFFS + hash(i + seed * 30) * 0.06, spin: (hash(i * 2.3 + seed) - 0.5) * 0.5 });
   }
   const rt = PIXI.RenderTexture.create({ width: SIZE, height: SIZE });
   const Mesh = foundry.canvas?.primary?.PrimarySpriteMesh ?? globalThis.PrimarySpriteMesh;
@@ -92,6 +93,8 @@ function buildOne(tile, [x, y, size], n) {
   mesh.eventMode = "none";
   mesh.hoverFade = false;
   mesh.occlusionMode = CONST.OCCLUSION_MODES?.NONE ?? 0;
+  // Курсор над дымом — всё равно над кроной или крышей под ним: их затухание не перехватываем.
+  mesh.containsCanvasPoint = () => false;
   canvas.primary.addChild(mesh);
   // Радиус клуба у устья в точках текстуры: у трубы в клетку — 0,45 клетки,
   // к концу жизни он втрое шире.
@@ -110,7 +113,7 @@ function drop(id) {
   roofs.delete(id);
 }
 
-export function clearChimneys() {
+function clearChimneys() {
   for (const id of [...roofs.keys()]) drop(id);
   if (ticking) canvas.app?.ticker.remove(tick);
   ticking = false;
@@ -118,18 +121,13 @@ export function clearChimneys() {
 
 export function rebuildChimneys() {
   clearChimneys();
-  if (!canvas.ready || !canvas.primary || !canvas.tiles || !on()) return;
-  for (const tile of canvas.tiles.placeables) {
-    const list = chimneysOf(tile.document);
-    if (!list || !tile.mesh || tile.mesh.destroyed) continue;
-    roofs.set(tile.id, { tile, items: list.map((c, i) => buildOne(tile, c, i)) });
-  }
-  if (!roofs.size) return;
-  canvas.primary.sortDirty = true;
-  if (!ticking) {
-    canvas.app.ticker.add(tick);
-    ticking = true;
-  }
+  if (!canvas.ready || !canvas.tiles) return;
+  for (const tile of canvas.tiles.placeables) addTile(tile);
+}
+
+function addTile(tile) {
+  const list = chimneysOf(tile.document);
+  if (list && tile.mesh && !tile.mesh.destroyed) addSmoke(tile.id, tile, list);
 }
 
 /* ------------------------------ Кадр ------------------------------ */
@@ -138,7 +136,7 @@ function tick() {
   if (!roofs.size || !canvas.ready) return clearChimneys();
   const t = simTime();
   const { force, dx, dy } = wind();
-  const strength = game.settings.get(MODULE_ID, "strength");
+  const strength = opt("strength");
   for (const { tile, items } of roofs.values()) {
     const tm = tile.mesh;
     if (!tm || tm.destroyed) continue;
@@ -163,7 +161,8 @@ function draw(it, tm, t, force, dx, dy, strength) {
   it.last = t;
   it.fade += (target - it.fade) * Math.min(1, dt * 7);
   mesh.alpha = tm.alpha * it.fade;
-  mesh.visible = tm.visible && tm.renderable !== false && it.tile?.visible !== false && mesh.alpha > 0.005;
+  mesh.visible = tm.visible && it.tile?.visible !== false && mesh.alpha > 0.005
+    && onScreen(mesh.x, mesh.y, CELLS * canvas.grid.size);
   if (!mesh.visible) return;
 
   // Тихо — дым встаёт столбом и расплывается на месте; ветер — уносит шлейфом.
@@ -178,7 +177,7 @@ function draw(it, tm, t, force, dx, dy, strength) {
     p.s.position.set(c + dx * along + nx * sway, c + dy * along + ny * sway);
     const r = it.mouth * (0.55 + 2.4 * a);
     p.s.scale.set((r * 2) / 96);
-    p.s.rotation += p.spin * 0.016;
+    p.s.rotation = p.turn + p.spin * t;
     // Рождается плотным и тёмным у устья, светлеет и тает.
     const fadeIn = Math.min(1, a / 0.12);
     p.s.alpha = fadeIn * Math.pow(1 - a, 1.3) * Math.min(1, 0.4 + 0.6 * strength);
@@ -215,15 +214,5 @@ export function smokeKeys() {
 export function registerChimneys() {
   Hooks.on("canvasReady", () => rebuildChimneys());
   Hooks.on("canvasTearDown", () => clearChimneys());
-  const again = foundry.utils.debounce(() => rebuildChimneys(), 100);
-  for (const hook of ["createTile", "updateTile", "deleteTile"]) {
-    Hooks.on(hook, (doc) => { if (doc.parent === canvas.scene && (chimneysOf(doc) || roofs.has(doc.id))) again(); });
-  }
-  // Новый тайл получает картинку позже createTile — ловим отрисовку.
-  Hooks.on("drawTile", (tile) => {
-    if (tile.document?.parent === canvas.scene && chimneysOf(tile.document) && !roofs.has(tile.id)) again();
-  });
-  Hooks.on("clientSettingChanged", (key) => {
-    if (key === `${MODULE_ID}.enabled`) rebuildChimneys();
-  });
+  watchTiles({ wants: chimneysOf, has: (id) => roofs.has(id), drop, add: addTile });
 }

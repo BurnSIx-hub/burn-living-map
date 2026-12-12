@@ -16,7 +16,9 @@
 // что у всех кран и вагонетки в одном месте. Foundry сам ставит мешу позицию и
 // поворот при правке тайла — замечаем это по расхождению и берём за основу.
 
+import { watchTiles } from "./tiles.js";
 import { bakeTexture, placeBaked } from "./hover.js";
+import { opt } from "./settings.js";
 
 const MODULE_ID = "burn-living-map";
 /** Куда падает тень, градусы по часовой от «вправо» — как у теней Картографа. */
@@ -272,7 +274,8 @@ function sound(tr, pose, head, t) {
   const grid = canvas.grid.size;
   // Слух — пять раз в секунду: источник с обходом стен не бесплатный.
   if (!tr.heardAt || t - tr.heardAt > 0.2) {
-    tr.heard = pose.s > grid * 0.3 || pose.v > 0 ? hearing(tr, head.x, head.y) : 0;
+    // Спрятанную от игроков вагонетку они и не слышат.
+    tr.heard = head.seen && (pose.s > grid * 0.3 || pose.v > 0) ? hearing(tr, head.x, head.y) : 0;
     tr.heardAt = t;
   }
   const moving = clamp01(pose.v / (RAIL_OUT * grid));
@@ -332,7 +335,7 @@ function drop(id) {
   movers.delete(id);
 }
 
-export function clearMotion() {
+function clearMotion() {
   for (const id of [...movers.keys()]) drop(id);
   for (const tr of trains.values()) silence(tr);
   trains.clear();
@@ -346,10 +349,11 @@ export function rebuildMotion() {
 
 /** Кран или вагонетка: тайл Foundry или меш Boundless под видом тайла (см. boundless.js). */
 export function addMotion(tile) {
-  if (!tile.mesh || movers.has(tile.id) || !canvas.ready || !game.settings.get(MODULE_ID, "enabled")) return;
+  if (!tile.mesh || movers.has(tile.id) || !canvas.ready) return;
   const slew = slewOf(tile.document);
   const rail = slew ? null : railOf(tile.document);
-  if (!slew && !rail) return;
+  // Настройку спрашиваем последней: у ядра это дорого, а движется единицы тайлов.
+  if ((!slew && !rail) || !opt("enabled")) return;
   const m = { tile, slew, rail, phase: hash(tile.id), base: null, set: null, sortedFor: null };
   if (rail) {
     let tr = trains.get(rail.key);
@@ -490,7 +494,7 @@ function drawTrain(tr, t) {
     mesh.rotation = r;
     mesh.alpha = a;
     m.set = { x, y, r, a };
-    if (!lag) head = { x, y };
+    if (!lag) head = { x, y, seen: mesh.visible };
   }
   if (head) sound(tr, pose, head, t);
 }
@@ -510,14 +514,10 @@ export function motionStatus() {
 export function registerMotion() {
   Hooks.on("canvasReady", () => rebuildMotion());
   Hooks.on("canvasTearDown", () => clearMotion());
-  for (const hook of ["createTile", "updateTile", "deleteTile"]) {
-    Hooks.on(hook, (doc) => {
-      if (doc.parent === canvas.scene) setTimeout(() => rebuildMotion(), 0);
-    });
-  }
-  // Только что созданный тайл получает меш позже createTile — ловим отрисовку.
-  Hooks.on("drawTile", (tile) => {
-    const doc = tile.document;
-    if (doc?.parent === canvas.scene && (slewOf(doc) || railOf(doc)) && !movers.has(tile.id)) setTimeout(() => rebuildMotion(), 0);
+  watchTiles({ wants: (doc) => slewOf(doc) || railOf(doc), has: (id) => movers.has(id), drop, add: addMotion });
+  // Вкладка свёрнута — кадров нет, и гул застыл бы на последней громкости.
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) return;
+    for (const { voice } of trains.values()) voice?.bus.gain.setTargetAtTime(0, voice.ctx.currentTime, 0.3);
   });
 }

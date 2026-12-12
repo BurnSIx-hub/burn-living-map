@@ -15,6 +15,7 @@
 
 import { SYNTH, playSynth } from "./steps-synth.js";
 import { effectsOf } from "./fx.js";
+import { opt } from "./settings.js";
 
 const MODULE_ID = "burn-living-map";
 const BEHAVIOR_TYPE = `${MODULE_ID}.surface`;
@@ -74,7 +75,7 @@ class FootstepSurfaceBehaviorData extends foundry.data.regionBehaviors.RegionBeh
 /* ------------------------------ Звук ------------------------------ */
 
 async function play(surface, rate = 1, entry = false) {
-  if (!game.settings.get(MODULE_ID, "enabled") || !game.settings.get(MODULE_ID, "footsteps")) return;
+  if (!opt("enabled") || !opt("footsteps")) return;
   if (SYNTH.has(surface)) return playSynth(surface, { rate, entry });
   const kind = SOUND_FILES[surface] ? surface : STAND_IN[surface];
   const files = SOUND_FILES[kind];

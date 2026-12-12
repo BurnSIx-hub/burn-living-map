@@ -16,7 +16,9 @@
 import { wind } from "./wind.js";
 import { VERT, TOKEN_FIRE } from "./shaders.js";
 import { simTime } from "./clock.js";
-import { effectsOf, hasEffect } from "./fx.js";
+import { effectsOf, hasEffect, watchEffects } from "./fx.js";
+import { opt } from "./settings.js";
+import { watchTiles } from "./tiles.js";
 
 const MODULE_ID = "burn-living-map";
 const KINDS = ["leaves", "fireflies"];
@@ -59,8 +61,8 @@ function kindOf(doc) {
 }
 
 function density() {
-  if (!game.settings.get(MODULE_ID, "enabled")) return 0;
-  return game.settings.get(MODULE_ID, "treeParticles");
+  if (!opt("enabled")) return 0;
+  return opt("treeParticles");
 }
 
 /* ------------------------------ Текстуры ------------------------------ */
@@ -277,8 +279,8 @@ function crownTones(tile) {
       for (let k = 0; k < px.length; k += 4) {
         const a = px[k + 3];
         if (a < 160) continue;
-        // Пиксели премноженные: вернуть цвет.
-        const [r, g, b] = [px[k], px[k + 1], px[k + 2]].map((v) => Math.min(255, (v * 255) / a));
+        // `extract` уже вернул непремноженный цвет.
+        const [r, g, b] = [px[k], px[k + 1], px[k + 2]];
         const max = Math.max(r, g, b), min = Math.min(r, g, b);
         if (max < 60 || max - min < 35) continue;
         // Чуть светлее кроны: лист в полёте на свету.
@@ -298,14 +300,16 @@ function crownTones(tile) {
 
 export function rebuildParticles() {
   clearParticles();
-  if (!canvas.ready || !canvas.tiles || !canvas.primary) return;
+  if (!canvas.ready || !canvas.tiles || !canvas.primary || !opt("enabled")) return;
   sources = canvas.tiles.placeables
     .map((tile) => ({ tile, kind: kindOf(tile.document), colors: null, acc: Math.random() }))
     .filter((s) => s.kind);
-  wet = (canvas.scene?.regions ?? []).some((r) => hasEffect(r, WET));
+  wet = anyWet();
   if (!sources.length && !wet) return;
   build();
 }
+
+const anyWet = () => (canvas.scene?.regions ?? []).some((r) => hasEffect(r, WET));
 
 /** Слои частиц и тикер. */
 function build() {
@@ -313,14 +317,15 @@ function build() {
   layer = new PIXI.Container();
   layer.name = `${MODULE_ID}.particles`;
   layer.eventMode = "none";
-  layer.elevation = Math.max(0, ...sources.map((s) => s.tile.document.elevation ?? 0));
+  const floor = canvas.level?.elevation.base ?? 0;
+  layer.elevation = Math.max(floor, ...sources.map((s) => s.tile.document.elevation ?? 0));
   layer.sortLayer = ABOVE_TOKENS;
   layer.sort = 1;
   over = layer.addChild(new PIXI.Container());
   ground = new PIXI.Container();
   ground.name = `${MODULE_ID}.ground`;
   ground.eventMode = "none";
-  ground.elevation = 0;
+  ground.elevation = floor;
   ground.sortLayer = UNDER_TOKENS;
   ground.sort = 1;
   under = ground.addChild(new PIXI.Container());
@@ -340,7 +345,7 @@ function build() {
 /** Листья или светлячки с кроны — меша Boundless под видом тайла (см. boundless.js). */
 export function addParticles(tile) {
   const kind = kindOf(tile.document);
-  if (!kind || !tile.mesh || !canvas.ready || !canvas.primary || sources.some((s) => s.tile.id === tile.id)) return;
+  if (!kind || !tile.mesh || !canvas.ready || !canvas.primary || !opt("enabled") || sources.some((s) => s.tile.id === tile.id)) return;
   sources.push({ tile, kind, colors: null, acc: Math.random() });
   if (!layer || layer.destroyed) return build();
   const e = tile.document.elevation ?? 0;
@@ -357,7 +362,7 @@ export function dropParticles(id) {
 
 export const particleKeys = () => sources.map((s) => s.tile.id);
 
-export function clearParticles() {
+function clearParticles() {
   for (const p of live) {
     p.sprite.destroy();
     p.shadow?.destroy();
@@ -371,31 +376,43 @@ export function clearParticles() {
   if (shine && !shine.destroyed) shine.destroy({ children: true });
   layer = ground = under = over = shine = null;
   sources = [];
+  surfaces = null;
+  dryAll();
+  wet = false;
+}
+
+/** Забыть, кто где стоял, и погасить пламя на токенах. */
+function dryAll() {
   for (const w of walkers.values()) quench(w);
   walkers.clear();
-  wet = false;
+}
+
+/** Области, в которые можно ступить, вырезы первыми: список один до правки областей. */
+let surfaces = null;
+const SURFACES = ["cut", ...WET];
+function surfaceList() {
+  if (surfaces) return surfaces;
+  surfaces = [];
+  for (const region of canvas.scene?.regions ?? []) {
+    const own = effectsOf(region).map((s) => s.effect).filter((e) => SURFACES.includes(e));
+    if (!own.length) continue;
+    const effect = own.includes("cut") ? "cut" : own[0];
+    surfaces.push({ region, effect: effect === "waterfall" || effect === "fountain" ? "water" : effect });
+  }
+  surfaces.sort((a, b) => (b.effect === "cut") - (a.effect === "cut"));
+  return surfaces;
 }
 
 /**
  * Что под точкой: эффект области «Wild Canvas» (вода, болото, лава, огонь) или
- * null — земля. Вырез (мост) сверху — тоже земля.
+ * null — земля. Вырез (мост) сверху — тоже земля. Считаются области уровня `level`.
  */
-export function surfaceAt(x, y) {
-  let found = null;
-  for (const r of canvas.scene?.regions ?? []) {
-    const e = effectsOf(r).map((s) => s.effect).sort((a, b) => (b === "cut") - (a === "cut")).find((x) => ["water", "waterfall", "fountain", "swamp", "lava", "fire", "cut"].includes(x));
-    if (!e) continue;
-    let inside = false;
-    try {
-      inside = r.polygonTree?.testPoint({ x, y }) ?? false;
-    } catch {
-      inside = false;
-    }
-    if (!inside) continue;
-    if (e === "cut") return null;
-    found ??= e === "waterfall" || e === "fountain" ? "water" : e;
+export function surfaceAt(x, y, level = canvas.level?.id) {
+  for (const { region, effect } of surfaceList()) {
+    if (level && !region.includedInLevel(level)) continue;
+    if (region.polygonTree?.testPoint({ x, y })) return effect === "cut" ? null : effect;
   }
-  return found;
+  return null;
 }
 
 /** Круг по воде от точки: растёт и гаснет; `delay` — позже первого. */
@@ -449,7 +466,8 @@ function step() {
       if (s.acc > 1) s.acc = 1;
     }
   }
-  if (wet && game.settings.get(MODULE_ID, "enabled") && game.settings.get(MODULE_ID, "tokenSplash")) wade(dt, grid);
+  if (wet && opt("enabled") && opt("tokenSplash")) wade(dt, grid, view);
+  else if (walkers.size) dryAll();
 
   for (let k = live.length - 1; k >= 0; k--) {
     const p = live[k];
@@ -840,7 +858,7 @@ function torch(r) {
       .addIndex(new Uint16Array([0, 1, 2, 0, 2, 3]));
     const shader = PIXI.Shader.from(VERT, TOKEN_FIRE, {
       uTime: Math.random() * 100, uRadius: r, uPower: 0, uSeed: Math.random() * 50,
-      uStrength: game.settings.get(MODULE_ID, "strength")
+      uStrength: opt("strength")
     });
     const mesh = new PIXI.Mesh(geometry, shader);
     mesh.eventMode = "none";
@@ -1006,20 +1024,32 @@ const IDLE = { water: [2.5, 4], swamp: [1.2, 2.5], lava: [0.12, 0.2], fire: [0.1
 const TRAIL = { water: 2, swamp: 2, lava: 0.3, fire: 0.3 };
 
 /** Каждый кадр: кто из токенов где стоит, вошёл ли, идёт или стоит. */
-function wade(dt, grid) {
+function wade(dt, grid, view) {
   const seen = new Set();
+  const floor = canvas.level?.elevation.base ?? 0;
   for (const token of canvas.tokens?.placeables ?? []) {
     if (!token.visible || token.destroyed) continue;
     // Летящий над водой не мокнет.
-    if ((token.document.elevation ?? 0) > 1) continue;
+    if ((token.document.elevation ?? 0) - floor > 1) continue;
+    // Брызги ложатся на пол этажа, что на экране, — токены других этажей не в счёт.
+    const level = token.document.level;
+    if (level && canvas.level && level !== canvas.level.id) continue;
     seen.add(token.id);
     const c = token.center;
     const r = Math.max(token.w, token.h) / 2;
     const here = surfaceAt(c.x, c.y);
-    let w = walkers.get(token.id);
+    const w = walkers.get(token.id);
     // Первый взгляд на токен (загрузка сцены) — без всплеска: он там уже стоял.
     if (!w) {
       walkers.set(token.id, { surface: here, x: c.x, y: c.y, trail: 0, next: Math.random() * 2 });
+      continue;
+    }
+    // За экраном не плещет и не горит; место запоминаем, чтобы на виду не было ложного всплеска.
+    if (c.x < view.l || c.x > view.r || c.y < view.t || c.y > view.b) {
+      quench(w);
+      w.surface = here;
+      w.x = c.x;
+      w.y = c.y;
       continue;
     }
     blazeToken(w, token, c, r * fireRing(token), here === "lava" || here === "fire", dt);
@@ -1066,19 +1096,13 @@ export function registerParticles() {
     scope: "world", config: true, type: Boolean, default: true
   });
   Hooks.on("canvasReady", () => rebuildParticles());
-  // Появилась или пропала вода — токенам есть или нечего плескать.
-  for (const hook of ["createRegion", "updateRegion", "deleteRegion"]) {
-    Hooks.on(hook, (doc) => {
-      if (doc.parent === canvas.scene) setTimeout(() => rebuildParticles(), 0);
-    });
-  }
   Hooks.on("canvasTearDown", () => clearParticles());
-  for (const hook of ["createTile", "updateTile", "deleteTile"]) {
-    Hooks.on(hook, (doc, changes) => {
-      if (doc.parent !== canvas.scene) return;
-      // Крона качнулась или сдвинулась — источники те же, пересобирать незачем.
-      if (hook === "updateTile" && !changes?.flags?.[MODULE_ID] && !("texture" in (changes ?? {}))) return;
-      setTimeout(() => rebuildParticles(), 0);
-    });
-  }
+  // Появилась или пропала вода — токенам есть или нечего плескать; летящие листья не трогаем.
+  watchEffects(SURFACES, () => {
+    surfaces = null;
+    if (!canvas.ready || !opt("enabled")) return;
+    wet = anyWet();
+    if (wet && (!layer || layer.destroyed)) build();
+  });
+  watchTiles({ wants: kindOf, has: (id) => sources.some((s) => s.tile.id === id), drop: dropParticles, add: addParticles });
 }

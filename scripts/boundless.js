@@ -118,7 +118,6 @@ function guardPool(B) {
  * уже есть. Событий для огней у Boundless нет — смотрим `dynamicLights` каждый кадр.
  */
 const tunedFor = new WeakMap();
-const tunedLights = new WeakSet();
 const LOOK = ["coloration", "attenuation", "luminosity"];
 
 function lightExtra(B, lid) {
@@ -143,7 +142,6 @@ function tuneLights(B) {
     for (const k of LOOK) if (Number.isFinite(extra[k])) next[k] = extra[k];
     if (!Object.keys(next).length) continue;
     ls.initialize(next);
-    tunedLights.add(ls);
     changed = true;
   }
   if (changed) canvas.perception.update({ refreshLighting: true });
@@ -325,18 +323,6 @@ function stop() {
     kind.mesh.clear();
   }
   for (const mesh of [...mirrored.keys()]) unmirror(mesh);
-}
-
-/** Для проверки: сколько чего взято у Boundless. */
-export function boundlessStatus() {
-  const names = ["wind", "particles", "hover", "afloat", "motion", "machines", "shadows", "speakers", "chimneys", "scuppers"];
-  const out = Object.fromEntries(KINDS.map((k, i) => [names[i], [...k.keys()].filter((id) => id.startsWith(PREFIX)).length]));
-  out.mirrored = mirrored.size;
-  const B = globalThis.Boundless;
-  out.lights = [...(B?.dynamicLights?.values() ?? [])].filter((ls) => tunedLights.has(ls)).length;
-  out.events = hasEvents(B) && subscribed === B;
-  out.live = live.size;
-  return out;
 }
 
 export function registerBoundless() {

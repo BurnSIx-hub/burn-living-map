@@ -29,10 +29,9 @@ const TOKENS = 16;
 /* ------------------------------ Шейдеры ------------------------------ */
 
 const FIELD = `
-uniform sampler2D uMask, uWide;
+uniform sampler2D uWide;
 uniform vec4 uBounds;
 uniform float uSpread;
-float maskAt(vec2 c) { return texture2D(uMask, (c * uGrid - uBounds.xy) / uBounds.zw).r; }
 float wideAt(vec2 c) { return texture2D(uWide, (c * uGrid - uBounds.xy) / uBounds.zw).r; }
 float fbm2(vec2 p) { float v = 0.0, a = 0.5; for (int i = 0; i < 4; i++) { v += a * n2(p); p = p * 2.03 + vec2(17.1, 9.2); a *= 0.5; } return v; }
 // Пятна: где-то прогорело, где-то разгорается. «Пожар» ближе к единице — проплешин меньше.
@@ -267,7 +266,7 @@ export function makeWildfire(region, { level, tri, cut, mask, wide, bounds, raw,
     uFlame: 1, uSmoke: 1, uSpread: 1, uLit: 0, uScreen: screen, uDepth: PIXI.Texture.EMPTY, uDepthAt: 0, uMask: mask, uWide: wide, uBounds: frame, uCut: cut
   };
   const fire = {
-    grid, level, screen, points, phase: phaseOf(region.id), elevation: level?.elevation?.bottom ?? 0, rate: Math.pow(SPAN / span, 0.5),
+    grid, level, screen, points, phase: phaseOf(region.id), elevation: level?.elevation.base ?? 0, rate: Math.pow(SPAN / span, 0.5),
     at: [center.x, center.y], box: raw.clone().pad(PAD * grid), calm: !!game.settings.get("core", "photosensitiveMode"), meshes: [], looks: {}, lit: 0, look: -1e6, pops: [], tokens: new Float32Array(TOKENS * 3)
   };
   const add = (parent, geometry, vert, frag, uniforms, opts) => {

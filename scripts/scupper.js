@@ -13,7 +13,9 @@
 // когда гаснет крыша, в том числе круглым вырезом вокруг токена.
 // Слои — `assets/rain/`, сняты скриптом `Kartograf Work/tools/scupper_rain_layers.py`.
 
-import { simTime } from "./clock.js";
+import { once, simTime } from "./clock.js";
+import { ownTexture, onScreen } from "./tiles.js";
+import { opt } from "./settings.js";
 
 const MODULE_ID = "burn-living-map";
 const RAIN = { rain: 1, rainStorm: 1.8 };
@@ -35,7 +37,7 @@ let wet = 0;
 /** Сцена прошлой сборки: смена погоды перерисовывает холст той же сцены — вода не сбрасывается. */
 let lastScene = null;
 
-const on = () => game.settings.get(MODULE_ID, "enabled") && game.settings.get(MODULE_ID, "groundWeather");
+const on = () => opt("enabled") && opt("groundWeather");
 const rainLevel = () => RAIN[canvas.scene?.weather ?? ""] ?? 0;
 
 function hash(n) {
@@ -46,8 +48,7 @@ function hash(n) {
 let loading = null;
 function textures() {
   if (tex) return Promise.resolve(tex);
-  const load = foundry.canvas?.loadTexture ?? globalThis.loadTexture;
-  loading ??= Promise.all(["stain", "trough", "jet", "flow"].map((n) => load(`${ASSET}${n}.png${V}`))).then(([stain, trough, jet, flow]) => {
+  loading ??= Promise.all(["stain", "trough", "jet", "flow"].map((n) => ownTexture(`${ASSET}${n}.png${V}`))).then(([stain, trough, jet, flow]) => {
     if (flow?.baseTexture) flow.baseTexture.wrapMode = PIXI.WRAP_MODES.REPEAT;
     tex = { stain, trough, jet, flow };
     return tex;
@@ -93,6 +94,8 @@ function buildOne(tile, [x, y, rot], size, n) {
   mesh.scale.set(size / SIZE);
   mesh.eventMode = "none";
   mesh.hoverFade = false;
+  // Курсор над водой — всё равно над крышей: её затухание не перехватываем.
+  mesh.containsCanvasPoint = () => false;
   // Затухание — как у крыши: её состояние копируется после своего пересчёта.
   const own = mesh.updateTransform;
   mesh.updateTransform = function () {
@@ -101,7 +104,7 @@ function buildOne(tile, [x, y, rot], size, n) {
     if (tm && !tm.destroyed) Object.assign(this._occlusionState, tm._occlusionState);
   };
   canvas.primary.addChild(mesh);
-  return { tile, root, stain, trough, jet, fx, rt, mesh, seed: hash(n + tile.id.charCodeAt(0)) * 50 };
+  return { tile, root, stain, trough, jet, fx, rt, mesh, size, seed: hash(n + tile.id.charCodeAt(tile.id.length - 1)) * 50 };
 }
 
 function drop(id) {
@@ -115,7 +118,7 @@ function drop(id) {
   roofs.delete(id);
 }
 
-export function clearScuppers() {
+function clearScuppers() {
   for (const id of [...roofs.keys()]) drop(id);
   if (ticking) canvas.app?.ticker.remove(tick);
   ticking = false;
@@ -196,7 +199,7 @@ function draw(it, tm, dt, t, L) {
   mesh.unoccludedAlpha = tm.unoccludedAlpha;
   mesh.occludedAlpha = tm.occludedAlpha;
   mesh.alpha = tm.alpha;
-  mesh.visible = tm.visible && tm.renderable !== false && it.tile?.visible !== false;
+  mesh.visible = tm.visible && it.tile?.visible !== false && onScreen(mesh.x, mesh.y, it.size);
   if (!mesh.visible) return;
 
   // Пятно мокнет медленнее, чем бежит вода; сходит тоже позже.
@@ -259,14 +262,12 @@ export function registerScuppers() {
     rebuildScuppers(fresh);
   });
   Hooks.on("canvasTearDown", () => { gen++; clearScuppers(); });
-  Hooks.on("updateScene", (scene, changes) => {
-    if (scene !== canvas.scene || !("weather" in changes)) return;
-    // Дождь пошёл — собрать (вода наберётся); кончился — тик сам даст ей стечь.
-    if (rainLevel() && !roofs.size) rebuildScuppers();
-  });
-  const again = foundry.utils.debounce(() => rebuildScuppers(), 100);
+  const again = once(() => rebuildScuppers());
   for (const hook of ["createTile", "updateTile", "deleteTile"]) {
-    Hooks.on(hook, (doc) => { if (doc.parent === canvas.scene && (scuppersOf(doc) || roofs.has(doc.id))) again(); });
+    Hooks.on(hook, (doc, changes) => {
+      if (doc.parent !== canvas.scene || !scuppersOf(doc) && !roofs.has(doc.id)) return;
+      if (hook !== "updateTile" || "texture" in changes || changes.flags?.[MODULE_ID]) again();
+    });
   }
   // Новый тайл получает картинку позже createTile — ловим отрисовку.
   Hooks.on("drawTile", (tile) => {

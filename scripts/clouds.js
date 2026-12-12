@@ -11,6 +11,7 @@
 
 import { wind } from "./wind.js";
 import { simTime } from "./clock.js";
+import { opt } from "./settings.js";
 
 const MODULE_ID = "burn-living-map";
 /** Над крышами (20 + 10 на этаж) и токенами. */
@@ -96,7 +97,7 @@ function flags() {
 /** Собрать заново: сцена сменилась, флаги или «включено». */
 export function rebuildClouds() {
   clearClouds();
-  if (!canvas.ready || !game.settings.get(MODULE_ID, "enabled")) return;
+  if (!canvas.ready || !opt("enabled")) return;
   const { shade, density } = flags();
   if (!(shade > 0)) return;
   const r = canvas.dimensions.sceneRect;
@@ -125,7 +126,7 @@ export function rebuildClouds() {
   canvas.app.ticker.add(tick);
 }
 
-export function clearClouds() {
+function clearClouds() {
   canvas.app?.ticker.remove(tick);
   if (mesh && !mesh.destroyed) mesh.destroy({ children: true });
   mesh = null;
@@ -167,7 +168,9 @@ function tick() {
   if (depth) u.uDepth = depth;
   u.uDensity = density;
   u.uSun = sun.v * snow;
-  u.uShade = shade * game.settings.get(MODULE_ID, "strength") * snow * Math.max(0, 1 - dark * 1.2) * 0.45;
+  u.uShade = shade * opt("strength") * snow * Math.max(0, 1 - dark * 1.2) * 0.45;
+  // Ночью теней нет — и шейдер на весь экран не нужен.
+  mesh.visible = u.uShade > 0.001;
 }
 
 /* ------------------------------ Окно сцены ------------------------------ */
@@ -201,5 +204,6 @@ Hooks.on("canvasTearDown", () => clearClouds());
 Hooks.on("updateScene", (scene, changes) => {
   if (scene !== canvas.scene) return;
   const f = changes.flags?.[MODULE_ID];
-  if (f && ("clouds" in f || "cloudCover" in f)) rebuildClouds();
+  // Силу и густоту тик читает сам; собрать или убрать — когда тени появились или пропали.
+  if (f && "clouds" in f && !!mesh !== flags().shade > 0) rebuildClouds();
 });

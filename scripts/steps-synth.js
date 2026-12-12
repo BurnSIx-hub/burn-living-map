@@ -39,27 +39,6 @@ function burst(ctx, out, t, { type = "bandpass", f0, f1 = f0, q = 1, attack = 0.
   src.stop(t + attack + decay + 0.05);
 }
 
-/** Тон, скользящий от f0 к f1: пузырь, «глоп», гул. */
-function tone(ctx, out, t, { f0, f1 = f0, dur = 0.1, gain = 0.2, type = "sine", attack = 0.003 }) {
-  const o = ctx.createOscillator();
-  o.type = type;
-  o.frequency.setValueAtTime(f0, t);
-  o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + dur);
-  const g = ctx.createGain();
-  g.gain.setValueAtTime(Q, t);
-  g.gain.exponentialRampToValueAtTime(gain, t + attack);
-  g.gain.exponentialRampToValueAtTime(Q, t + dur);
-  o.connect(g).connect(out);
-  o.start(t);
-  o.stop(t + dur + 0.05);
-}
-
-/** Пузырь лопается: короткий тон, взлетающий вверх. */
-function bubble(ctx, out, t, low = 300, high = 700, gain = 0.12) {
-  const f = rnd(low, high);
-  tone(ctx, out, t, { f0: f, f1: f * rnd(2, 3), dur: rnd(0.03, 0.06), gain });
-}
-
 function crackles(ctx, out, t, n, span, gain = 0.25) {
   for (let k = 0; k < n; k++) {
     burst(ctx, out, t + Math.random() * span, { f0: rnd(1500, 5000), q: rnd(1.5, 4), attack: 0.001, decay: rnd(0.008, 0.02), gain: gain * rnd(0.4, 1) });

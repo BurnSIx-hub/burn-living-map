@@ -11,7 +11,8 @@
 
 import { VERT } from "./shaders.js";
 import { surfaceAt } from "./particles.js";
-import { hasEffect } from "./fx.js";
+import { hasEffect, watchEffects } from "./fx.js";
+import { opt } from "./settings.js";
 
 const MODULE_ID = "burn-living-map";
 const SNOW = { snow: 1, blizzard: 2.2 };
@@ -30,10 +31,12 @@ const heaps = [];
 let sheen = null;
 let ticking = false;
 let textures = null;
+/** Время мокрого пола: пересборка маски не сдвигает блики и круги от капель. */
+let wetTime = Math.random() * 100;
 /** Куда дует ветер на этой сцене, радианы: намёты вытянуты по нему. */
 let wind = 0;
 
-const on = () => game.settings.get(MODULE_ID, "enabled") && game.settings.get(MODULE_ID, "groundWeather");
+const on = () => opt("enabled") && opt("groundWeather");
 
 /* ------------------------------ Сборка ------------------------------ */
 
@@ -62,7 +65,7 @@ export function rebuildWeather() {
   }
 }
 
-export function clearWeather() {
+function clearWeather() {
   if (ticking) canvas.app?.ticker.remove(tick);
   ticking = false;
   heaps.length = 0;
@@ -77,7 +80,7 @@ export function clearWeather() {
 
 /** Тайлы-крыши: Foundry не пускает под них погоду. */
 function roofs() {
-  return (canvas.tiles?.placeables ?? []).filter((t) => t.document.restrictions?.weather && t.mesh && !t.mesh.destroyed);
+  return (canvas.tiles?.placeables ?? []).filter((t) => t.document.restrictions?.weather && !t.document.hidden && t.mesh && !t.mesh.destroyed);
 }
 
 function underRoof(x, y, list) {
@@ -372,7 +375,7 @@ function stepDrifts(dt, power) {
   const grid = canvas.grid.size;
   const view = viewRect();
   const cells = ((view.r - view.l) * (view.b - view.t)) / (grid * grid);
-  const want = DRIFT_RATE * power * game.settings.get(MODULE_ID, "strength") * (cells / 100) * dt;
+  const want = DRIFT_RATE * power * opt("strength") * (cells / 100) * dt;
   // Дробная часть — с вероятностью: на маленьком экране сугроб раз в несколько секунд.
   let n = Math.floor(want) + (Math.random() < want % 1 ? 1 : 0);
   const list = n ? roofs() : [];
@@ -479,8 +482,8 @@ function wetFloor(heavy) {
   const geometry = new PIXI.Geometry().addAttribute("aVertexPosition", verts, 2).addIndex(new Uint16Array([0, 1, 2, 0, 2, 3]));
   const shader = PIXI.Shader.from(VERT, WET_FRAG, {
     uMask: mask, uBounds: new Float32Array([r.x, r.y, r.width, r.height]),
-    uTime: Math.random() * 100, uGrid: canvas.grid.size, uHeavy: heavy,
-    uStrength: game.settings.get(MODULE_ID, "strength")
+    uTime: wetTime, uGrid: canvas.grid.size, uHeavy: heavy,
+    uStrength: opt("strength")
   });
   const mesh = new PIXI.Mesh(geometry, shader);
   mesh.name = `${MODULE_ID}.wet`;
@@ -491,6 +494,9 @@ function wetFloor(heavy) {
   canvas.primary.addChild(mesh);
   return { mesh, mask };
 }
+
+/** Эффекты, на которых луж не бывает. */
+const DRY = ["water", "waterfall", "lava", "swamp", "fire", "rift"];
 
 /** Белое — куда падает дождь; крыши и вода, лава, болото — чёрные. */
 function dryMask(r) {
@@ -522,7 +528,7 @@ function dryMask(r) {
   const wet = root.addChild(new PIXI.Graphics());
   wet.beginFill(0x000000, 1);
   for (const reg of canvas.scene.regions) {
-    if (!hasEffect(reg, ["water", "waterfall", "lava", "swamp", "fire", "rift"])) continue;
+    if (!hasEffect(reg, DRY)) continue;
     const tri = reg.triangulation;
     if (!tri?.indices?.length) continue;
     const v = tri.vertices, ix = tri.indices;
@@ -546,8 +552,8 @@ function tick() {
   if (drifts && !drifts.destroyed) stepDrifts(dt, SNOW[w] ?? 0);
   if (sheen && !sheen.mesh.destroyed) {
     const u = sheen.mesh.shader.uniforms;
-    u.uTime += dt;
-    u.uStrength = game.settings.get(MODULE_ID, "strength");
+    u.uTime = wetTime = (wetTime + dt) % 3600;
+    u.uStrength = opt("strength");
   }
 }
 
@@ -561,12 +567,12 @@ export function registerWeather() {
   });
   Hooks.on("canvasReady", () => rebuildWeather());
   Hooks.on("canvasTearDown", () => clearWeather());
-  Hooks.on("updateScene", (scene, changes) => {
-    if (scene === canvas.scene && "weather" in changes) rebuildWeather();
-  });
   // Крыши и вода — маска мокрого пола; пересобрать, только если идёт дождь.
   const again = foundry.utils.debounce(() => { if (sheen) rebuildWeather(); }, 300);
-  for (const hook of ["createTile", "updateTile", "deleteTile", "createRegion", "updateRegion", "deleteRegion"]) {
-    Hooks.on(hook, (doc) => { if (doc.parent === canvas.scene) again(); });
+  for (const hook of ["createTile", "updateTile", "deleteTile"]) {
+    Hooks.on(hook, (doc, changes) => {
+      if (doc.parent === canvas.scene && (doc.restrictions?.weather || hook === "updateTile" && changes.restrictions)) again();
+    });
   }
+  watchEffects(DRY, again);
 }

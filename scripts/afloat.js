@@ -9,6 +9,8 @@
 // Число в пометке — сила: 1 — лист бумаги на стоячей воде, больше — заметнее.
 
 import { simTime } from "./clock.js";
+import { watchTiles } from "./tiles.js";
+import { opt } from "./settings.js";
 
 const MODULE_ID = "burn-living-map";
 
@@ -43,7 +45,7 @@ function settle(id) {
   floaters.delete(id);
 }
 
-export function clearAfloat() {
+function clearAfloat() {
   for (const id of [...floaters.keys()]) settle(id);
 }
 
@@ -56,7 +58,7 @@ export function rebuildAfloat() {
 /** Пустить тайл по воде: тайл Foundry или меш Boundless под видом тайла (см. boundless.js). */
 export function addAfloat(tile) {
   const amp = afloatOf(tile.document);
-  if (!amp || !tile.mesh || floaters.has(tile.id) || !canvas.ready || !game.settings.get(MODULE_ID, "enabled")) return;
+  if (!amp || !tile.mesh || floaters.has(tile.id) || !canvas.ready || !opt("enabled")) return;
   floaters.set(tile.id, { tile, amp, phase: hash(tile.id) * 100, base: null, set: null });
   if (!ticking) {
     canvas.app.ticker.add(bob);
@@ -96,15 +98,7 @@ function bob() {
 export function registerAfloat() {
   Hooks.on("canvasReady", () => rebuildAfloat());
   Hooks.on("canvasTearDown", () => floaters.clear());
-  for (const hook of ["createTile", "updateTile", "deleteTile"]) {
-    Hooks.on(hook, (doc) => {
-      if (doc.parent === canvas.scene) setTimeout(() => rebuildAfloat(), 0);
-    });
-  }
-  // Только что созданный тайл получает меш позже createTile — ловим отрисовку.
-  Hooks.on("drawTile", (tile) => {
-    if (tile.document?.parent === canvas.scene && afloatOf(tile.document) && !floaters.has(tile.id)) setTimeout(() => rebuildAfloat(), 0);
-  });
+  watchTiles({ wants: afloatOf, has: (id) => floaters.has(id), drop: settle, add: addAfloat });
 }
 
 /* ------------------------------ Окно тайла ------------------------------ */

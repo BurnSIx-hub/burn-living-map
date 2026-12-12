@@ -22,3 +22,15 @@ export function simTime() {
 }
 
 Hooks.on("canvasReady", attach);
+/**
+ * Пересборка одна на пачку событий: сорок тайлов одной правкой — один вызов, а не сорок.
+ * Ждёт конца текущей обработки, как раньше ждал setTimeout(…, 0).
+ */
+export function once(fn) {
+  let queued = false;
+  return () => {
+    if (queued) return;
+    queued = true;
+    setTimeout(() => { queued = false; fn(); }, 0);
+  };
+}

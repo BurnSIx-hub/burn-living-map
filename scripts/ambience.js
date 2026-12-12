@@ -18,6 +18,8 @@
 
 import { blazingShapes } from "./blaze.js";
 import { effectsOf, placesOf, FX_TYPE, PLACE_TYPE } from "./fx.js";
+import { once } from "./clock.js";
+import { opt } from "./settings.js";
 
 const MODULE_ID = "burn-living-map";
 const DIR = `modules/${MODULE_ID}/sounds/`;
@@ -44,7 +46,7 @@ const GAIN = {
 const L = (file, gain = 1) => ({ file, gain: (GAIN[file] ?? 1) * gain });
 
 /** Звук сцены: ключ → варианты, вариант — слои, звучащие вместе. */
-export const PLACES = {
+const PLACES = {
   "forest-summer": [[L("forest-summer.mp3")]],
   "forest-spring": [[L("forest-spring.mp3")]],
   "forest-autumn": [[L("forest-autumn.mp3")]],
@@ -65,7 +67,7 @@ export const PLACES = {
 };
 
 /** Звук области: эффект → насколько слышно (клеток) и варианты. */
-export const ZONES = {
+const ZONES = {
   lava:  { reach: 2, variants: [[L("lava-loop.mp3")]] },
   water: { reach: 2, variants: [[L("water-stream.mp3")], [L("water-brook.mp3")]] },
   // Водопад шумит громче и дальше ручья: та же запись вблизи, слышно за четыре клетки.
@@ -79,7 +81,7 @@ export const ZONES = {
 };
 
 /** Разовые звуки: Мастер включает для всех кнопкой в панели звуков. */
-export const SHOTS = { bells: "town-bells.mp3" };
+const SHOTS = { bells: "town-bells.mp3" };
 
 /* ------------------------------ Петля ------------------------------ */
 
@@ -171,7 +173,7 @@ export function registerAmbience() {
   });
 }
 
-const on = () => game.settings.get(MODULE_ID, "enabled") && game.settings.get(MODULE_ID, "ambience");
+const on = () => opt("enabled") && opt("ambience");
 
 /** Вариант звука эффекта: номер записи, нет — первый, "off" — без звука. */
 function zoneVariant({ effect, f }) {
@@ -298,7 +300,7 @@ function listen(listeners) {
     }
     for (const [k, z] of indoors) z.mix.set(PLACE_LOUD * levels.get(k), 600);
     place?.mix.set(PLACE_LOUD * outside, 600);
-  }
+  } else place?.mix.set(PLACE_LOUD, 600);
   if (!zones.size) return;
   // Каждая область слышна своей громкостью; у нескольких областей одного звука — громче та, что ближе.
   for (const z of zones.values()) {
@@ -343,7 +345,7 @@ function segment(px, py, ax, ay, bx, by) {
 }
 
 /** Разовый звук для всех на сцене. */
-export function playShot(name) {
+function playShot(name) {
   const file = SHOTS[name];
   if (!file) return;
   foundry.audio.AudioHelper.play({ src: DIR + file, volume: 0.8 * (GAIN[file] ?? 1), channel: "environment" }, true);
@@ -462,11 +464,15 @@ Hooks.on("canvasTearDown", () => stopAll());
 Hooks.on("updateScene", (scene, changes) => {
   if (scene === canvas.scene && changes.flags?.[MODULE_ID] && "ambience" in changes.flags[MODULE_ID]) rebuildAmbience();
 });
+const again = once(() => rebuildAmbience());
 for (const hook of ["createRegion", "updateRegion", "deleteRegion"]) {
-  Hooks.on(hook, (region) => { if (region.parent === canvas.scene) rebuildAmbience(); });
+  Hooks.on(hook, (region, changes) => {
+    if (region.parent !== canvas.scene) return;
+    if (effectsOf(region).length || placesOf(region).length || hook === "updateRegion" && changes.flags?.[MODULE_ID]) again();
+  });
 }
 for (const hook of ["createRegionBehavior", "updateRegionBehavior", "deleteRegionBehavior"]) {
   Hooks.on(hook, (behavior) => {
-    if ([FX_TYPE, PLACE_TYPE].includes(behavior.type) && behavior.parent?.parent === canvas.scene) rebuildAmbience();
+    if ([FX_TYPE, PLACE_TYPE].includes(behavior.type) && behavior.parent?.parent === canvas.scene) again();
   });
 }

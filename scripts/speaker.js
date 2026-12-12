@@ -17,6 +17,9 @@
 // из набора Картографа; у другой картинки полоски встают внизу по середине.
 
 import { simTime } from "./clock.js";
+import { opt } from "./settings.js";
+import { watchTiles, seenAlpha, onScreen } from "./tiles.js";
+
 const MODULE_ID = "burn-living-map";
 const loc = (k) => game.i18n.localize(`BLM.${k}`);
 
@@ -41,23 +44,35 @@ export const stateOf = (doc) => doc?.flags?.[MODULE_ID]?.speaker ?? null;
 
 // Любое HTML-аудио, которое начинало играть: Lazy Music создаёт его вне документа.
 const media = new Set();
+function forgetMedia() {
+  media.delete(this);
+  for (const event of ["pause", "ended", "emptied"]) this.removeEventListener(event, forgetMedia);
+}
 const proto = globalThis.HTMLMediaElement?.prototype;
 if (proto && !proto._blmSpeakerPatched) {
   const play = proto.play;
   proto.play = function (...args) {
-    media.add(this);
+    // Замолчал — забываем: иначе каждый игравший звук и видеотайл жил бы до конца сеанса.
+    if (!media.has(this)) {
+      media.add(this);
+      for (const event of ["pause", "ended", "emptied"]) this.addEventListener(event, forgetMedia);
+    }
     return play.apply(this, args);
   };
   proto._blmSpeakerPatched = true;
 }
 
-/** @type {WeakMap<HTMLMediaElement, {src:string, analyser:AnalyserNode, data:Float32Array}|null>} */
+/** @type {WeakMap<HTMLMediaElement, {src:string, input:AudioNode, analyser:AnalyserNode, data:Float32Array}|null>} */
 const taps = new WeakMap();
+/** Когда у звука в последний раз не нашлось дорожки: спрашивать каждый кадр накладно. */
+const mute = new WeakMap();
 
 function tapOf(el) {
   const src = el.currentSrc || el.src || "";
   const old = taps.get(el);
   if (old !== undefined && (old === null || old.src === src)) return old;
+  if (performance.now() - (mute.get(el) ?? -Infinity) < 1000) return null;
+  old?.input.disconnect();
   let tap = null;
   try {
     const capture = el.captureStream ?? null; // в Firefox mozCaptureStream глушит звук — не берём
@@ -68,10 +83,14 @@ function tapOf(el) {
         const analyser = ctx.createAnalyser();
         analyser.fftSize = 1024;
         analyser.smoothingTimeConstant = 0.6;
-        ctx.createMediaStreamSource(stream).connect(analyser);
-        tap = { src, analyser, data: new Float32Array(analyser.frequencyBinCount) };
+        const input = ctx.createMediaStreamSource(stream);
+        input.connect(analyser);
+        tap = { src, input, analyser, data: new Float32Array(analyser.frequencyBinCount) };
       } else {
-        return null; // дорожки появятся, когда пойдёт звук — попробуем в следующий раз
+        // Дорожки появятся, когда пойдёт звук; у немого видео не появятся никогда.
+        mute.set(el, performance.now());
+        taps.delete(el);
+        return null;
       }
     }
   } catch (err) {
@@ -144,17 +163,6 @@ function measure(out) {
 
 /* ------------------------------ Рисование ------------------------------ */
 
-function rebuildOne(tile) {
-  dropOne(tile.id);
-  const state = stateOf(tile.document);
-  if (!state || !tile.mesh) return;
-  const gfx = new PIXI.Graphics();
-  gfx.name = `${MODULE_ID}.speaker.${tile.id}`;
-  gfx.eventMode = "none";
-  canvas.primary.addChild(gfx);
-  speakers.set(tile.id, { tile, gfx, rings: [], cool: 0, lvl: new Float32Array(BARS), peak: new Float32Array(BARS) });
-}
-
 function dropOne(id) {
   const s = speakers.get(id);
   if (!s) return;
@@ -164,9 +172,13 @@ function dropOne(id) {
 
 /** Колонка на меше Boundless под видом тайла (см. boundless.js). */
 export function addSpeaker(tile) {
-  if (speakers.has(tile.id) || !canvas.ready || !stateOf(tile.document)) return;
-  rebuildOne(tile);
-  if (speakers.size && !ticking) {
+  if (speakers.has(tile.id) || !canvas.ready || !stateOf(tile.document) || !tile.mesh || !opt("enabled")) return;
+  const gfx = new PIXI.Graphics();
+  gfx.name = `${MODULE_ID}.speaker.${tile.id}`;
+  gfx.eventMode = "none";
+  canvas.primary.addChild(gfx);
+  speakers.set(tile.id, { tile, gfx, rings: [], cool: 0, lvl: new Float32Array(BARS), peak: new Float32Array(BARS) });
+  if (!ticking) {
     canvas.app.ticker.add(tick);
     ticking = true;
   }
@@ -175,18 +187,14 @@ export function addSpeaker(tile) {
 export const dropSpeaker = (id) => dropOne(id);
 export const speakerKeys = () => speakers.keys();
 
-export function clearSpeakers() {
+function clearSpeakers() {
   for (const id of [...speakers.keys()]) dropOne(id);
 }
 
 export function rebuildSpeakers() {
   clearSpeakers();
   if (!canvas.ready || !canvas.tiles) return;
-  for (const tile of canvas.tiles.placeables) if (stateOf(tile.document)) rebuildOne(tile);
-  if (speakers.size && !ticking) {
-    canvas.app.ticker.add(tick);
-    ticking = true;
-  }
+  for (const tile of canvas.tiles.placeables) addSpeaker(tile);
 }
 
 const levels = new Float32Array(BARS);
@@ -208,7 +216,6 @@ function tick() {
 function draw(s, dt) {
   const { tile, gfx } = s;
   const tm = tile.mesh;
-  gfx.clear();
   if (!tm || tm.destroyed || gfx.destroyed) return;
   const on = stateOf(tile.document) === "on";
   // Положение тайла: те же оси, что у картинки.
@@ -222,10 +229,13 @@ function draw(s, dt) {
   gfx.sort = (tm.sort ?? 0) + 0.5;
   // Порядок в основной группе пересчитывается только по флагу: без него полоски под картинкой.
   if (s.sortedFor !== tm) { canvas.primary.sortDirty = true; s.sortedFor = tm; }
-  gfx.visible = tm.visible && tm.renderable !== false && tile.visible !== false;
-  gfx.alpha = tm.alpha ?? 1;
   const tex = tm.texture;
   const tw = tex.orig?.width ?? tex.width, th = tex.orig?.height ?? tex.height;
+  // Кольца уходят за корпус — запас в два его размера.
+  gfx.visible = tm.visible && tile.visible !== false && onScreen(tm.x, tm.y, 2 * Math.hypot(tw * tm.scale.x, th * tm.scale.y));
+  if (!gfx.visible) return;
+  gfx.clear();
+  gfx.alpha = seenAlpha(tm);
   const x0 = -(tm.anchor?.x ?? 0.5) * tw, y0 = -(tm.anchor?.y ?? 0.5) * th;
   // Своя колонка — по имени картинки или по сцене Картографа: при выгрузке картинка
   // переименовывается («…_предмет_1.webp»), а колонкой-тайлом он ставит только её.
@@ -348,16 +358,7 @@ Hooks.on("renderTileHUD", (hud, element) => {
 export function registerSpeakers() {
   Hooks.on("canvasReady", () => rebuildSpeakers());
   Hooks.on("canvasTearDown", () => clearSpeakers());
-  for (const hook of ["createTile", "updateTile", "deleteTile"]) {
-    Hooks.on(hook, (doc) => {
-      if (doc.parent !== canvas.scene) return;
-      setTimeout(() => rebuildSpeakers(), 0);
-    });
-  }
-  // Только что созданный тайл получает картинку позже createTile — ловим отрисовку.
-  Hooks.on("drawTile", (tile) => {
-    if (tile.document?.parent === canvas.scene && stateOf(tile.document) && !speakers.has(tile.id)) setTimeout(() => rebuildSpeakers(), 0);
-  });
+  watchTiles({ wants: stateOf, has: (id) => speakers.has(id), drop: dropOne, add: addSpeaker });
 }
 
 /** Откуда сейчас берётся звук — для проверки: media, music, environment, youtube, idle. */
