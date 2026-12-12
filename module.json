@@ -6,7 +6,7 @@
     "minimum": "14",
     "verified": "14"
   },
-  "description": "Brings scene regions to life: rippling water with glints and fish, flowing lava, swamp bubbles, creeping fog, fire, weather on the ground, burning tiles, place sounds and footsteps. Drawn by a shader over the map on every player's screen. Regions come from Cartographer on export, or the GM draws them with the usual region tool.",
+  "description": "Animated scene regions: water with fish, lava, swamp, fog, fire, weather on the ground, burning tiles, place sounds and footsteps. Regions come from Kartograf or the regular region tool.",
   "authors": [
     {
       "name": "Vyazn & Claude"
