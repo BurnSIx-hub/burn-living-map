@@ -14,10 +14,14 @@ export const VERT = `
 attribute vec2 aVertexPosition;
 uniform mat3 projectionMatrix;
 uniform mat3 translationMatrix;
+uniform vec2 uScreen;
 varying vec2 vPos;
+varying vec2 vUv;
 void main() {
   vPos = aVertexPosition;
-  gl_Position = vec4((projectionMatrix * translationMatrix * vec3(aVertexPosition, 1.0)).xy, 0.0, 1.0);
+  vec3 s = translationMatrix * vec3(aVertexPosition, 1.0);
+  vUv = s.xy / max(uScreen, vec2(1.0));
+  gl_Position = vec4((projectionMatrix * s).xy, 0.0, 1.0);
 }`;
 
 // Высокой точности во фрагментном шейдере у части видеокарт нет: без неё шейдер
@@ -29,16 +33,21 @@ precision highp float;
 precision mediump float;
 #endif
 varying vec2 vPos;
+varying vec2 vUv;
 uniform sampler2D uMask;
 uniform vec4 uBounds;
 uniform sampler2D uCut;
-uniform float uTime, uGrid, uSpeed, uStrength, uRadius;
+uniform float uTime, uGrid, uStrength, uRadius;
 uniform float uRipple, uFoam, uCaustic, uGlint, uFish, uGlow, uSparks, uMurk, uBubbles, uDensity, uFlame, uSmoke, uWind;
 uniform float uFlow, uStreaks, uSpray, uJet, uSpill;
 uniform float uCurrent, uDrift;
 // Второй проход светящихся эффектов (лава, огонь, разлом, неон): тот же шейдер рисует
 // только свечение, поверх освещения сцены, с силой по темноте uNight (см. main.js).
 uniform float uPass, uNight;
+// Крыши и этажи над свечением: глубина сцены, как у света Foundry (второй проход рисуется
+// поверх всего, и без неё лава светилась сквозь крышу).
+uniform sampler2D uDepth;
+uniform float uDepthAt;
 // Картинка пола уровня под областью (у воды и лавы, см. floorOf в main.js): uMapRect —
 // где она лежит, в точках сцены; uHasMap — есть ли (у Boundless и без фона нет).
 uniform sampler2D uMap;
@@ -65,6 +74,7 @@ float fbm(vec2 p) {
   return v;
 }
 float mask() { return texture2D(uMask, (vPos - uBounds.xy) / uBounds.zw).r; }
+float bare() { vec4 d = texture2D(uDepth, vUv); return step(d.g - 0.5 / 255.0, uDepthAt) * step(uDepthAt, 254.5 / 255.0 - d.r); }
 float keep() { return 1.0 - texture2D(uCut, (vPos - uBounds.xy) / uBounds.zw).r; }
 // Цвет картинки пола в точке сцены (в точках, не в клетках).
 vec4 mapAt4(vec2 world) { return texture2D(uMap, (world - uMapRect.xy) / uMapRect.zw); }
@@ -254,6 +264,8 @@ vec4 school(vec2 p, float t) {
   for (int dy = -1; dy <= 1; dy++) {
     for (int dx = -1; dx <= 1; dx++) {
       vec2 cell = home + vec2(float(dx), float(dy));
+      // До рыбки этой клетки отсюда заведомо далеко (петля — не дальше 2,4 от середины).
+      if (length(max(abs(p - (cell + 0.5) * FISH_CELL) - 0.3 * FISH_CELL, 0.0)) > 2.4) continue;
       // Зерно сцены сдвигает хеш: на каждой карте рыбки свои, на одной — те же у всех.
       float h = hash(cell + 3.7 + uFishSeed);
       if (h < 0.3) continue;
@@ -281,7 +293,7 @@ void main() {
   // областью. Иначе обе воды ложились одна на другую — двойные блики, тени и пена.
   if (uUpper > 0.5 && uHasMap > 0.5 && mapAt4(vPos).a < 0.5) discard;
   vec2 p0 = vPos / uGrid;
-  float t = uTime * uSpeed;
+  float t = uTime;
   // Течение сносит весь узор воды: клеток в секунду, по направлению uDrift.
   float cur = uCurrent;
   float dr = radians(uDrift);
@@ -354,9 +366,13 @@ void main() {
   // Пена у берега: в узкой полосе края маски, бегущими волнами и клочьями — не
   // сплошной обводкой вокруг мостков и бортов (так было).
   float band = smoothstep(0.12, 0.32, m) * (1.0 - smoothstep(0.42, 0.66, m));
-  float waves = sin(m * 18.0 - t * 2.6 + fbm(p * 1.6) * 7.0) * 0.5 + 0.5;
-  float foam = band * smoothstep(0.5, 0.95, waves * 0.65 + fbm(p * 5.0 + vec2(t * 0.6, 0.0)) * 0.55);
-  foam *= smoothstep(0.45, 0.7, fbm(p * 1.1 + vec2(t * 0.08, -t * 0.05) + 31.0)) * 0.7;
+  // На открытой воде и на ходу этой пены нет — шум для неё не считаем.
+  float foam = 0.0;
+  if (band > 0.0 && cur <= 0.01) {
+    float waves = sin(m * 18.0 - t * 2.6 + fbm(p * 1.6) * 7.0) * 0.5 + 0.5;
+    foam = band * smoothstep(0.5, 0.95, waves * 0.65 + fbm(p * 5.0 + vec2(t * 0.6, 0.0)) * 0.55);
+    foam *= smoothstep(0.45, 0.7, fbm(p * 1.1 + vec2(t * 0.08, -t * 0.05) + 31.0)) * 0.7;
+  }
   // Рябь на поверхности: тонкие светлые гребни медленно бегут и меняются — движение
   // видно и на тёмной гладкой воде, где ни дна, ни рисунка (стоячая река, канал).
   float ridge = 1.0 - abs(fbm(p * 1.3 + warp * 1.2 + vec2(t * 0.12, t * 0.05)) * 2.0 - 1.0);
@@ -369,7 +385,6 @@ void main() {
   if (cur > 0.01) {
     // Сплошной полосы прибоя на ходу нет — у борта рваная пена вдоль хода
     // (ниже). Ровная полоса вокруг всего корпуса читалась льдом.
-    foam = 0.0;
     // Нос режет воду: где течение бьёт в берег, пена шире и гуще.
     vec2 e = vec2(0.3, 0.0);
     vec2 g = vec2(maskAt(p0 + e.xy) - maskAt(p0 - e.xy), maskAt(p0 + e.yx) - maskAt(p0 - e.yx));
@@ -419,7 +434,7 @@ void main() {
   float m = mask();
   if (m < 0.01) discard;
   vec2 p = vPos / uGrid;
-  float t = uTime * uSpeed * 0.6;
+  float t = uTime * 0.6;
   vec2 w = vec2(fbm(p * 0.6 + t * 0.05), fbm(p * 0.6 - t * 0.04 + 3.0)) - 0.5;
   float n = fbm(p * 1.6 + w * 1.8 + vec2(t * 0.08, -t * 0.05));
   float pulse = 0.7 + 0.3 * sin(t * 2.3 + fbm(p * 1.3) * 6.0);
@@ -457,7 +472,7 @@ void main() {
   vec3 emMap = crackCol * crack * (0.1 + heat * (0.5 + 0.2 * wave) + beads * (0.3 + 0.4 * heat))
              + vec3(1.0, 0.3, 0.04) * halo * (0.1 + 0.5 * heat) * (0.75 + 0.25 * pulse) * (1.0 - melt)
              + molten * melt * (0.2 + 0.25 * beads);
-  vec3 em = mix(hot * (veins * 0.95 + 0.18 * pulse * fbm(p * 0.8 + t * 0.1)), emMap, useMap) * uGlow;
+  vec3 em = (useMap > 0.5 ? emMap : hot * (veins * 0.95 + 0.18 * pulse * fbm(p * 0.8 + t * 0.1))) * uGlow;
   // Искры: редкие яркие точки всплывают и гаснут.
   vec2 cell = floor(p * 2.0);
   float h = hash(cell);
@@ -474,7 +489,7 @@ void main() {
                      vec3(1.0, 0.36, 0.07) * (crack * (0.45 + 0.35 * heat + 0.2 * wave) + halo * (0.1 + 0.3 * heat) + 0.03)
                        + molten * melt * 0.55,
                      useMap) * uGlow;
-    gl_FragColor = vec4((em * 1.15 + ember) * uNight, 0.0) * uStrength * smoothstep(0.0, 0.3, m) * keep();
+    gl_FragColor = vec4((em * 1.15 + ember) * uNight * bare(), 0.0) * uStrength * smoothstep(0.0, 0.3, m) * keep();
     return;
   }
   vec4 o;
@@ -526,7 +541,7 @@ void main() {
   float m = mask();
   if (m < 0.01) discard;
   vec2 p = vPos / uGrid;
-  float t = uTime * uSpeed;
+  float t = uTime;
   vec2 w = vec2(fbm(p * 0.45 + vec2(t * 0.018, 0.0)), fbm(p * 0.45 + vec2(3.3, t * 0.014))) - 0.5;
   float murk = fbm(p * 0.6 + w * 1.4 + vec2(t * 0.012, t * 0.008));
   vec4 o = vec4(0.0);
@@ -551,7 +566,7 @@ const FOG = COMMON + `
 float maskAt(vec2 q) { return texture2D(uMask, (q * uGrid - uBounds.xy) / uBounds.zw).r; }
 void main() {
   vec2 p = vPos / uGrid;
-  float t = uTime * uSpeed;
+  float t = uTime;
   vec2 drift = vec2(0.16, 0.06) * t;
   vec2 warp = vec2(fbm(p * 0.35 - drift * 0.5), fbm(p * 0.35 + vec2(5.2, 1.7) - drift * 0.5)) - 0.5;
   float m = maskAt(p + warp * 1.8);
@@ -587,7 +602,7 @@ float wide(vec2 q, vec2 side, float r) {
 }
 void main() {
   vec2 p = vPos / uGrid;
-  float t = uTime * uSpeed;
+  float t = uTime;
   float rad = radians(uFlow);
   vec2 dir = vec2(cos(rad), sin(rad));
   vec2 side = vec2(-dir.y, dir.x);
@@ -737,7 +752,7 @@ void main() {
   float m = mask();
   if (m < 0.01) discard;
   vec2 p = vPos / uGrid;
-  float t = uTime * uSpeed;
+  float t = uTime;
   float H = uRadius / 0.727;
   vec2 q = (p - uCenter) / H;
   float r = length(q);
@@ -948,7 +963,7 @@ float fireAt(vec2 p, float t) {
 }
 void main() {
   vec2 p = vPos / uGrid;
-  float t = uTime * uSpeed;
+  float t = uTime;
   vec2 W = windDir();
   // Дым — под огнём, над землёй.
   float wide = uRadius * 0.55 * uSpread;
@@ -1001,7 +1016,7 @@ void main() {
     em += vec3(1.0, 0.75, 0.3) * spark * 1.2 * uFlame;
   }
   // Ночью огонь светится сам; дым и копоть — нет.
-  if (uPass > 0.5) { gl_FragColor = vec4(em * uNight * 0.85, 0.0) * uStrength * keep(); return; }
+  if (uPass > 0.5) { gl_FragColor = vec4(em * uNight * bare() * 0.85, 0.0) * uStrength * keep(); return; }
   gl_FragColor = o * uStrength * keep();
 }`;
 
@@ -1043,7 +1058,7 @@ void main() {
   float seams = 0.07 * uSeams * max(line.x, line.y) + 0.012 * uSeams * max(halo.x, halo.y);
   float light = pv * (line.x * 1.1 + halo.x * 0.35) + ph * (line.y * 1.1 + halo.y * 0.35);
   vec3 o = c * (seams + light) + vec3(0.85) * (pv * line.x + ph * line.y) * 0.4;
-  gl_FragColor = vec4(o * m * uStrength, 0.0) * (uPass > 0.5 ? uNight : 1.0);
+  gl_FragColor = vec4(o * m * uStrength, 0.0) * (uPass > 0.5 ? uNight * bare() : 1.0);
 }`;
 
 // Разлом: трещина в реальности посреди пола. Карта ничего не должна знать —
@@ -1204,7 +1219,7 @@ void main() {
   // Мягко к краю области: у нарисованной вручную не проступает её контур.
   gl_FragColor = o * uStrength * smoothstep(0.05, 0.95, m);
   // Ночью светится сам: свет кромки и искр — сложением поверх освещения.
-  if (uPass > 0.5) gl_FragColor = vec4(gl_FragColor.rgb * uNight, 0.0);
+  if (uPass > 0.5) gl_FragColor = vec4(gl_FragColor.rgb * uNight * bare(), 0.0);
 }`;
 
 export const FRAG = { water: WATER, waterfall: WATERFALL, fountain: FOUNTAIN, lava: LAVA, swamp: SWAMP, fog: FOG, fire: FIRE, neon: NEON, rift: RIFT };

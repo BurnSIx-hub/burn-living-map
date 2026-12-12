@@ -16,6 +16,8 @@
 // гамаки ходят в такт, каждый чуть со своей задержкой; ветра под палубой нет.
 
 import { simTime } from "./clock.js";
+import { watchTiles } from "./tiles.js";
+import { opt } from "./settings.js";
 
 const MODULE_ID = "burn-living-map";
 
@@ -75,12 +77,14 @@ void main() {
 /** Шест и хвост ветроуказателя в долях картинки от её середины. */
 const SOCK_ENDS = [-0.44, 0, 0.48, 0];
 let ticking = false;
+/** Ветер стих, и кроны уже стоят на местах. */
+let still = false;
 
 /** Насколько сильно и куда дует: настройки мира, плюс общая сила эффектов игрока. */
 export function wind() {
-  const on = game.settings.get(MODULE_ID, "enabled");
-  const force = on ? game.settings.get(MODULE_ID, "treeWind") * game.settings.get(MODULE_ID, "strength") : 0;
-  const angle = (game.settings.get(MODULE_ID, "treeWindDirection") * Math.PI) / 180;
+  const on = opt("enabled");
+  const force = on ? opt("treeWind") * opt("strength") : 0;
+  const angle = (opt("treeWindDirection") * Math.PI) / 180;
   return { force, dx: Math.cos(angle), dy: Math.sin(angle) };
 }
 
@@ -113,7 +117,7 @@ export function rebuildWind() {
   calm();
   trees.clear();
   ropes.clear();
-  if (!canvas.ready || !canvas.tiles) return;
+  if (!canvas.ready || !canvas.tiles || !opt("enabled")) return;
   for (const tile of canvas.tiles.placeables) addWind(tile);
 }
 
@@ -123,13 +127,13 @@ export function rebuildWind() {
  */
 export function addWind(tile) {
   const doc = tile.document;
-  if (trees.has(tile.id) || ropes.has(tile.id)) return;
+  if (trees.has(tile.id) || ropes.has(tile.id) || !opt("enabled")) return;
   const ends = swung(doc);
   if (socked(doc)) ropes.set(tile.id, { tile, phase: phaseOf(tile.id), filter: null, sock: true });
   else if (ends) ropes.set(tile.id, { tile, phase: phaseOf(tile.id), filter: null, ends });
   else if (!windy(doc)) return;
   else if (roped(doc)) ropes.set(tile.id, { tile, phase: phaseOf(tile.id), filter: null });
-  else trees.set(tile.id, { tile, phase: phaseOf(tile.id), size: Math.max(doc.width, doc.height), amp: Math.min(Number(doc.flags[MODULE_ID].wind), 2) });
+  else trees.set(tile.id, { tile, phase: phaseOf(tile.id), amp: Math.min(Number(doc.flags[MODULE_ID].wind), 2) });
   if (!ticking && canvas.app) {
     canvas.app.ticker.add(sway);
     ticking = true;
@@ -286,31 +290,29 @@ function sway() {
   const grid = canvas.grid.size;
   // Порывы: общий для всего леса медленный «вдох», чтобы ветер шёл волной.
   const gust = 0.65 + 0.35 * Math.sin(t * 0.21) * Math.sin(t * 0.13 + 1.3);
-  const strength = game.settings.get(MODULE_ID, "enabled") ? game.settings.get(MODULE_ID, "strength") : 0;
+  const strength = opt("strength");
   for (const r of ropes.values()) {
     if (r.sock) swaySock(r, t, force, dx, dy, gust, grid);
     else if (r.ends) swingRope(r, t, strength, grid);
     else swayRope(r, t, force, dx, dy, gust, grid);
   }
-  for (const { tile, phase, size, amp } of trees.values()) {
+  // Ветра нет: вернуть кроны на место один раз и больше их не трогать.
+  if (!force) {
+    if (!still) for (const { tile } of trees.values()) rest(tile);
+    still = true;
+    return;
+  }
+  still = false;
+  for (const { tile, phase, amp } of trees.values()) {
     const mesh = tile.mesh;
     if (!mesh || mesh.destroyed) continue;
-    const s = tile.document.shape ?? tile.document;
-    swayCrown(mesh, s.x, s.y, s.rotation ?? tile.document.rotation, phase, size, amp, t, force, dx, dy, gust, grid);
+    const doc = tile.document, s = doc.shape ?? doc;
+    swayCrown(mesh, s.x, s.y, s.rotation ?? doc.rotation, phase, Math.max(doc.width, doc.height), amp, t, force, dx, dy, gust, grid);
   }
 }
 
-/**
- * Качнуть меш кроны: (x, y, rot) — его место без ветра. Общее для тайлов Foundry и
- * мешей Boundless (см. boundless.js).
- */
-export function swayCrown(mesh, x, y, rot, phase, size, amp, t, force, dx, dy, gust, grid) {
-  if (!force) {
-    mesh.position.set(x, y);
-    mesh.angle = rot;
-    mesh.skew.set(0, 0);
-    return;
-  }
+/** Качнуть меш кроны: (x, y, rot) — его место без ветра. */
+function swayCrown(mesh, x, y, rot, phase, size, amp, t, force, dx, dy, gust, grid) {
   // Большое дерево качается медленнее и меньше, мелкое — живее.
   const big = Math.sqrt(size / (grid * 4));
   const k = (force * amp) / Math.max(big, 0.6);
@@ -338,9 +340,8 @@ export function registerWind() {
   });
   Hooks.on("canvasReady", () => rebuildWind());
   Hooks.on("canvasTearDown", () => { trees.clear(); ropes.clear(); });
-  for (const hook of ["createTile", "updateTile", "deleteTile"]) {
-    Hooks.on(hook, (doc) => {
-      if (doc.parent === canvas.scene) setTimeout(() => rebuildWind(), 0);
-    });
-  }
+  watchTiles({
+    wants: (doc) => windy(doc) || socked(doc) || swung(doc),
+    has: (id) => trees.has(id) || ropes.has(id), drop: dropWind, add: addWind
+  });
 }

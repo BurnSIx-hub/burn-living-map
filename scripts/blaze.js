@@ -10,14 +10,16 @@
 // и треск костра рядом (см. ambience.js). Документ тайла не меняется.
 
 import { VERT } from "./shaders.js";
+import { opt } from "./settings.js";
+import { seenAlpha, watchTiles } from "./tiles.js";
 
 const MODULE_ID = "burn-living-map";
 /** Дым тянется за тайл на столько клеток и идёт поверх токенов. */
 const SMOKE_REACH = 9;
 const ABOVE_TOKENS = 800;
 /** Ступени пожара в окне тайла. */
-export const BLAZE_STEPS = [0, 0.35, 0.7, 1];
-export const BLAZE_NAMES = ["none", "smoulder", "burn", "blaze"];
+const BLAZE_STEPS = [0, 0.35, 0.7, 1];
+const BLAZE_NAMES = ["none", "smoulder", "burn", "blaze"];
 
 const HEAD = `
 #ifdef GL_FRAGMENT_PRECISION_HIGH
@@ -50,7 +52,7 @@ const FLAME = HEAD + `
 uniform sampler2D uTile;
 uniform vec4 uFrame;
 uniform vec4 uRect;
-uniform vec2 uCell, uUp, uWindDir;
+uniform vec2 uCell, uWindDir;
 uniform float uAlpha;
 float alphaAt(vec2 local) {
   vec2 uv = (local - uRect.xy) / uRect.zw;
@@ -90,8 +92,6 @@ float fbm3(vec3 p) {
   for (int i = 0; i < 4; i++) { v += a * noise3(p); p = p * 2.02 + vec3(13.1, 7.7, 3.3); a *= 0.5; }
   return v;
 }
-const float PI2 = 6.2831853;
-float hash1(float x) { return fract(sin(x * 12.9898) * 43758.5453); }
 // Один очаг сверху, как у огня области (shaders.js, flameAt): языки разной длины по
 // кругу (шум по окружности, без симметрии), клубятся и дрожат, край рвёт шум turb,
 // дальнее сносит ветром uWindDir.
@@ -192,10 +192,13 @@ float plume(vec2 p, vec2 src, float t, float wide) {
   if (along < -0.4 - wide) return 0.0;
   float width = 0.3 + wide + along * 0.42;
   float body = exp(-across * across / (width * width)) * smoothstep(-0.3 - wide, 0.35, along) * exp(-max(along, 0.0) * 0.22);
+  body *= smoothstep(8.5 + wide, 5.0 + wide, along);
+  // В стороне от шлейфа шум не считаем: поля под дым большие, а сам он узкий.
+  if (body < 0.004) return 0.0;
   // Перед очагом (along < 0) делитель не меньше 0,6: иначе у большого очага
   // он уходил в ноль, и шум разлетался лучами из одной точки.
   float puffs = fbm(vec2(along * 1.4 - t * 1.1, across * 1.8 / (0.6 + max(along, 0.0) * 0.4)) + src * 3.1 + uSeed);
-  return body * smoothstep(0.22, 0.62, puffs) * smoothstep(8.5 + wide, 5.0 + wide, along);
+  return body * smoothstep(0.22, 0.62, puffs);
 }
 void main() {
   vec2 p = vPos / uGrid;
@@ -208,7 +211,7 @@ void main() {
 const fires = new Map();
 let ticking = false;
 
-const on = () => game.settings.get(MODULE_ID, "enabled");
+const on = () => opt("enabled");
 
 /** Сила пожара тайла: 0 — не горит. */
 export function heatOf(doc) {
@@ -226,7 +229,7 @@ function seedOf(id) {
 /** Горящие тайлы как области для звука: рамка тайла, проверка точки и контур. */
 export function blazingShapes() {
   if (!on() || !canvas.ready) return [];
-  return (canvas.tiles?.placeables ?? []).filter((t) => heatOf(t.document) > 0).map((t) => {
+  return (canvas.tiles?.placeables ?? []).filter(burning).map((t) => {
     const b = t.bounds;
     return {
       polygonTree: { testPoint: (p) => b.contains(p.x, p.y) },
@@ -236,47 +239,49 @@ export function blazingShapes() {
   });
 }
 
-export function clearBlaze() {
-  for (const f of fires.values()) {
-    if (!f.flame.destroyed) f.flame.destroy();
-    if (!f.smoke.destroyed) f.smoke.destroy();
-    try { f.light?.destroy(); } catch {}
-  }
-  const had = fires.size;
-  fires.clear();
-  if (had && canvas.ready) canvas.perception.update({ initializeLighting: true, refreshLighting: true, refreshVision: true });
+/** Горит ли тайл для этого игрока: у спрятанного ни света, ни треска у игроков нет. */
+const burning = (tile) => heatOf(tile.document) > 0 && (!tile.document.hidden || game.user.isGM);
+
+const relight = () => canvas.perception.update({ initializeLighting: true, refreshLighting: true, refreshVision: true });
+
+function dropBlaze(id) {
+  const f = fires.get(id);
+  if (!f) return;
+  fires.delete(id);
+  if (!f.flame.destroyed) f.flame.destroy();
+  if (!f.smoke.destroyed) f.smoke.destroy();
+  try { f.light?.destroy(); } catch {}
+  if (canvas.ready) relight();
 }
 
-export function rebuildBlaze() {
-  clearBlaze();
-  if (!canvas.ready || !canvas.primary || !on()) return;
-  for (const tile of canvas.tiles?.placeables ?? []) {
-    const heat = heatOf(tile.document);
-    if (!heat) continue;
-    const mesh = tile.mesh;
-    if (!mesh || mesh.destroyed) continue;
-    // Картинка ещё грузится — придём позже.
-    if (!mesh.texture?.baseTexture?.valid) {
-      mesh.texture?.baseTexture?.once?.("loaded", () => rebuildBlaze());
-      continue;
-    }
-    try {
-      fires.set(tile.id, makeFire(tile, heat));
-    } catch (err) {
-      console.error(`${MODULE_ID} | tile fire ${tile.id}`, err);
-    }
+function addBlaze(tile) {
+  const mesh = tile.mesh;
+  if (fires.has(tile.id) || !on() || !canvas.primary || !burning(tile) || !mesh || mesh.destroyed || !mesh.texture?.baseTexture?.valid) return;
+  try {
+    fires.set(tile.id, makeFire(tile, heatOf(tile.document)));
+  } catch (err) {
+    return void console.error(`${MODULE_ID} | tile fire ${tile.id}`, err);
   }
   canvas.primary.sortDirty = true;
-  if (fires.size) canvas.perception.update({ initializeLighting: true, refreshLighting: true, refreshVision: true });
-  if (fires.size && !ticking) {
+  relight();
+  if (!ticking) {
     canvas.app.ticker.add(tick);
     ticking = true;
   }
 }
 
+function clearBlaze() {
+  for (const id of [...fires.keys()]) dropBlaze(id);
+}
+
+export function rebuildBlaze() {
+  clearBlaze();
+  if (!canvas.ready) return;
+  for (const tile of canvas.tiles?.placeables ?? []) addBlaze(tile);
+}
+
 function settings() {
-  const g = (k, d) => { try { return game.settings.get(MODULE_ID, k); } catch { return d; } };
-  return { flame: g("flame", 1), smoke: g("smoke", 1), wind: g("wind", 210), strength: g("strength", 1) };
+  return { flame: opt("flame"), smoke: opt("smoke"), wind: opt("wind"), strength: opt("strength") };
 }
 
 function makeFire(tile, heat) {
@@ -295,7 +300,6 @@ function makeFire(tile, heat) {
     uFrame: new Float32Array([fr.x / base.width, fr.y / base.height, fr.width / base.width, fr.height / base.height]),
     uRect: new Float32Array([x0, y0, tw, th]),
     uCell: new Float32Array([100, 100]),
-    uUp: new Float32Array([0, -1]),
     uWindDir: new Float32Array([1, 0]),
     uAlpha: 1, uTime: 0, uHeat: heat, uSeed: seed,
     uFlame: s.flame, uSmoke: s.smoke, uStrength: s.strength
@@ -324,7 +328,7 @@ function makeFire(tile, heat) {
   canvas.primary.addChild(smoke);
 
   const fire = { tile, flame, smoke, light: makeLight(tile, heat), clock: (seed * 37) % 3600, shape: "" };
-  follow(fire);
+  follow(fire, s);
   return fire;
 }
 
@@ -355,7 +359,7 @@ function makeLight(tile, heat) {
 }
 
 /** Меш пламени — туда же, куда тайл: место, поворот, отражение, качание ветром. */
-function follow(fire) {
+function follow(fire, s) {
   const { tile, flame, smoke } = fire;
   const tm = tile.mesh;
   if (!tm || tm.destroyed) { flame.visible = smoke.visible = false; return; }
@@ -392,28 +396,20 @@ function follow(fire) {
   flame.elevation = tm.elevation;
   flame.sortLayer = tm.sortLayer;
   flame.sort = (tm.sort ?? 0) + 0.5;
-  const shown = tm.visible && tm.renderable !== false && tile.visible !== false;
+  const shown = tm.visible && tile.visible !== false;
   flame.visible = shown;
-  smoke.visible = shown;
+  smoke.visible = shown && s.smoke * s.strength > 0.01;
   const u = flame.shader.uniforms;
-  u.uAlpha = tm.alpha ?? 1;
-  // Клетка в пикселях картинки и «вверх по экрану» в осях тайла.
+  u.uAlpha = seenAlpha(tm);
+  // Клетка в пикселях картинки.
   const grid = canvas.grid.size;
-  const sx = Math.hypot(tm.scale.x, 0) || 1, sy = Math.abs(tm.scale.y) || 1;
+  const sx = Math.abs(tm.scale.x) || 1, sy = Math.abs(tm.scale.y) || 1;
   u.uCell[0] = grid / sx;
   u.uCell[1] = grid / sy;
   const m = tm.localTransform;
   const det = m.a * m.d - m.b * m.c || 1;
-  // Мировой вектор (0, −1) в осях тайла: обратная матрица.
-  let lx = (m.c * 1) / det, ly = (-m.a * 1) / det;
-  // В клетках тайла: делим на размер клетки по оси.
-  lx /= u.uCell[0];
-  ly /= u.uCell[1];
-  const len = Math.hypot(lx, ly) || 1;
-  u.uUp[0] = lx / len;
-  u.uUp[1] = ly / len;
   // Ветер огня (куда клонятся языки и летят искры) — тоже в осях тайла.
-  const w = (settings().wind * Math.PI) / 180;
+  const w = (s.wind * Math.PI) / 180;
   const [wx, wy] = [Math.cos(w), Math.sin(w)];
   let vx = (m.d * wx - m.c * wy) / det / u.uCell[0];
   let vy = (-m.b * wx + m.a * wy) / det / u.uCell[1];
@@ -433,7 +429,7 @@ function tick() {
   for (const fire of fires.values()) {
     if (fire.flame.destroyed) continue;
     fire.clock = (fire.clock + dt) % 3600;
-    follow(fire);
+    follow(fire, s);
     for (const mesh of [fire.flame, fire.smoke]) {
       const u = mesh.shader.uniforms;
       u.uTime = fire.clock;
@@ -475,12 +471,6 @@ Hooks.on("renderTileConfig", (app, element) => {
 export function registerBlaze() {
   Hooks.on("canvasReady", () => rebuildBlaze());
   Hooks.on("canvasTearDown", () => clearBlaze());
-  for (const hook of ["createTile", "updateTile", "deleteTile"]) {
-    Hooks.on(hook, (doc, changes) => {
-      if (doc.parent !== canvas.scene) return;
-      // Подвинули горящий тайл — свет и дым на новое место; прочее — только если касается огня.
-      const relevant = hook !== "updateTile" || heatOf(doc) > 0 || changes?.flags?.[MODULE_ID] && "blaze" in changes.flags[MODULE_ID];
-      if (relevant) setTimeout(() => rebuildBlaze(), 0);
-    });
-  }
+  // Подвинули горящий тайл — свет и дым собираются на новом месте.
+  watchTiles({ wants: (doc) => heatOf(doc) > 0, has: (id) => fires.has(id), drop: dropBlaze, add: addBlaze, moves: true });
 }

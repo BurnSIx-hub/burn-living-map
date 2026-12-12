@@ -13,6 +13,8 @@
 // тень запекается один раз в уменьшенную текстуру, а дальше лишь двигается.
 
 import { simTime } from "./clock.js";
+import { watchTiles, seenAlpha } from "./tiles.js";
+import { opt } from "./settings.js";
 
 const MODULE_ID = "burn-living-map";
 /** Куда падает тень, градусы по часовой от «вправо» — как у теней Картографа. */
@@ -90,7 +92,7 @@ function land(id) {
   ships.delete(id);
 }
 
-export function clearHover() {
+function clearHover() {
   for (const id of [...ships.keys()]) land(id);
 }
 
@@ -103,7 +105,7 @@ export function rebuildHover() {
 /** Поднять тайл в воздух: тайл Foundry или меш Boundless под видом тайла (см. boundless.js). */
 export function addHover(tile) {
   const amp = hoverOf(tile.document);
-  if (!amp || !tile.mesh || ships.has(tile.id) || !canvas.ready || !game.settings.get(MODULE_ID, "enabled")) return;
+  if (!amp || !tile.mesh || ships.has(tile.id) || !canvas.ready || !opt("enabled")) return;
   const shadow = new PIXI.Sprite(PIXI.Texture.EMPTY);
   shadow.name = `${MODULE_ID}.hover.${tile.id}`;
   shadow.eventMode = "none";
@@ -175,7 +177,7 @@ function float() {
     sh.sort = (mesh.sort ?? 0) - 0.5;
     if (s.sortedFor !== mesh) { canvas.primary.sortDirty = true; s.sortedFor = mesh; }
     sh.visible = mesh.visible && s.tile.visible !== false;
-    sh.alpha = (0.5 - 0.08 * lift) * (mesh.alpha ?? 1);
+    sh.alpha = (0.5 - 0.08 * lift) * seenAlpha(mesh);
   }
 }
 
@@ -188,15 +190,7 @@ export function registerHover() {
     }
     ships.clear();
   });
-  for (const hook of ["createTile", "updateTile", "deleteTile"]) {
-    Hooks.on(hook, (doc) => {
-      if (doc.parent === canvas.scene) setTimeout(() => rebuildHover(), 0);
-    });
-  }
-  // Только что созданный тайл получает меш позже createTile — ловим отрисовку.
-  Hooks.on("drawTile", (tile) => {
-    if (tile.document?.parent === canvas.scene && hoverOf(tile.document) && !ships.has(tile.id)) setTimeout(() => rebuildHover(), 0);
-  });
+  watchTiles({ wants: hoverOf, has: (id) => ships.has(id), drop: land, add: addHover });
 }
 
 /* ------------------------------ Окно тайла ------------------------------ */

@@ -9,6 +9,7 @@
 
 import { surfaceAt } from "./particles.js";
 import { VERT } from "./shaders.js";
+import { opt } from "./settings.js";
 
 const MODULE_ID = "burn-living-map";
 const BURROW = "burrow";
@@ -57,7 +58,7 @@ async function digNow(scene, spots) {
   const g = canvas.grid.size;
   for (const s of spots) {
     // В воде, лаве и болоте норы не остаётся.
-    if (surfaceAt(s.x, s.y)) continue;
+    if (surfaceAt(s.x, s.y, s.level)) continue;
     if (list.some((b) => Math.hypot(b.x - s.x, b.y - s.y) < g * SAME)) continue;
     list.push({ x: Math.round(s.x), y: Math.round(s.y), size: s.size, seed: Math.floor(Math.random() * 1e6), level: s.level ?? null });
   }
@@ -88,24 +89,13 @@ function mix(a, b, f) {
   return (m(16) << 16) | (m(8) << 8) | m(0);
 }
 
-/** Неровный круг: радиус гуляет по нескольким гармоникам. */
-function blob(cx, cy, r, rnd, sq = 1, n = 28) {
-  const k = [rnd() * 0.12, rnd() * 0.08, rnd() * 0.05], ph = [rnd() * 6.3, rnd() * 6.3, rnd() * 6.3];
-  const pts = [];
-  for (let i = 0; i < n; i++) {
-    const a = (i / n) * Math.PI * 2;
-    const d = r * (1 + k[0] * Math.sin(a * 2 + ph[0]) + k[1] * Math.sin(a * 3 + ph[1]) + k[2] * Math.sin(a * 5 + ph[2]));
-    pts.push(cx + Math.cos(a) * d, cy + Math.sin(a) * d * sq);
-  }
-  return pts;
-}
-
 /**
  * Средний цвет картинки пола у точки: картинки уровней сцены (фон) уменьшаются
  * в квадрат 8×8 вокруг точки. Не вышло — бурая земля.
  */
-function groundColor(x, y) {
-  const key = `${Math.round(x / 10)}:${Math.round(y / 10)}`;
+function groundColor(x, y, levelId) {
+  const floor = floorOf(levelId);
+  const key = `${canvas.scene.id}:${levelId ?? ""}:${Math.round(x / 10)}:${Math.round(y / 10)}`;
   if (colors.has(key)) return colors.get(key);
   let out = 0x6b5038;
   try {
@@ -116,6 +106,8 @@ function groundColor(x, y) {
     root.position.set(-(x - span) * root.scale.x, -(y - span) * root.scale.y);
     for (const m of canvas.primary.levelTextures ?? []) {
       if (m.destroyed || !m.visible || !m.texture?.valid || m.texture === PIXI.Texture.EMPTY) continue;
+      // Передний план сцены и этажи выше — не пол под норой.
+      if (m.elevation > floor) continue;
       const sp = root.addChild(new PIXI.Sprite(m.texture));
       sp.anchor.copyFrom(m.anchor);
       sp.position.copyFrom(m.position);
@@ -127,104 +119,23 @@ function groundColor(x, y) {
       const px = canvas.app.renderer.extract.pixels(rt);
       let r = 0, g = 0, b = 0, n = 0;
       for (let k = 0; k < px.length; k += 4) {
-        const a = px[k + 3];
-        if (a < 128) continue;
-        r += (px[k] * 255) / a;
-        g += (px[k + 1] * 255) / a;
-        b += (px[k + 2] * 255) / a;
+        if (px[k + 3] < 128) continue;
+        // `extract` отдаёт непремноженный цвет.
+        r += px[k];
+        g += px[k + 1];
+        b += px[k + 2];
         n++;
       }
       if (n) out = (Math.min(255, Math.round(r / n)) << 16) | (Math.min(255, Math.round(g / n)) << 8) | Math.min(255, Math.round(b / n));
+      // Картинки ещё нет — бурую землю не запоминаем, в другой раз цвет найдётся.
+      if (n) colors.set(key, out);
     }
     root.destroy({ children: true });
     rt.destroy(true);
   } catch (err) {
     console.warn(`${MODULE_ID} | could not read the floor colour under a burrow`, err);
   }
-  colors.set(key, out);
   return out;
-}
-
-/** Слой рисунка норы с мягким краем: размытие в долях радиуса. */
-function layerOf(root, blur) {
-  const g = root.addChild(new PIXI.Graphics());
-  if (blur > 0) {
-    const f = new PIXI.BlurFilter(blur, 3);
-    f.padding = Math.ceil(blur * 3);
-    g.filters = [f];
-  }
-  return g;
-}
-
-/**
- * Нора сверху: с одной стороны кучка вынутой земли, по краю валик разрыхлённого
- * пола, внутри темнеет в глубину; дальний край в тени, ближний чуть освещён.
- * Рисуется слоями с размытием и запекается в одну картинку.
- */
-function drawPit(root, b, grid) {
-  const rnd = rng(b.seed);
-  const r = grid * 0.36 * Math.min(3, b.size ?? 1);
-  const floor = groundColor(b.x, b.y);
-  // Вынутая земля: темнее и бурее пола, сырая.
-  const soil = mix(shade(floor, 0.72), 0x5a3e28, 0.45);
-  const { x, y } = b;
-  const a = rnd() * Math.PI * 2;
-  const mx = x + Math.cos(a) * r * 1.45, my = y + Math.sin(a) * r * 1.45;
-  // Тень под кучкой и валиком.
-  const shadow = layerOf(root, r * 0.12);
-  shadow.beginFill(0x000000, 0.28);
-  shadow.drawPolygon(blob(mx + r * 0.16, my + r * 0.2, r * 1.05, rnd, 0.85));
-  shadow.drawPolygon(blob(x + r * 0.06, y + r * 0.08, r * 1.2, rnd));
-  shadow.endFill();
-  // Кучка: горка из комьев, к макушке светлее.
-  const heap = layerOf(root, r * 0.025);
-  // Снизу вверх: широкое тёмное основание, на нём комья светлее, макушка на свету.
-  heap.beginFill(shade(soil, 0.7), 1);
-  heap.drawPolygon(blob(mx, my, r * 0.85, rnd, 0.85));
-  heap.endFill();
-  for (let k = 0; k < 14; k++) {
-    const d = r * 0.6 * Math.sqrt(rnd()), q = rnd() * Math.PI * 2;
-    const top = 1 - d / (r * 0.6);
-    heap.beginFill(shade(soil, 0.72 + 0.45 * top + 0.15 * rnd()), 1);
-    heap.drawPolygon(blob(mx + Math.cos(q) * d, my + Math.sin(q) * d * 0.85, r * (0.18 + 0.2 * rnd()), rnd, 0.85, 16));
-    heap.endFill();
-    // Щель между комьями — с теневой стороны.
-    heap.beginFill(shade(soil, 0.5), 0.6);
-    heap.drawPolygon(blob(mx + Math.cos(q) * d + r * 0.08, my + Math.sin(q) * d * 0.85 + r * 0.1, r * 0.06, rnd, 0.8, 8));
-    heap.endFill();
-  }
-  heap.beginFill(shade(soil, 1.35), 0.8);
-  heap.drawPolygon(blob(mx - r * 0.12, my - r * 0.15, r * 0.24, rnd, 0.85, 14));
-  heap.endFill();
-  // Комья и крошки вокруг, больше в сторону кучки.
-  for (let k = 0; k < 16; k++) {
-    const q = a + (rnd() - 0.5) * (k < 10 ? 2.2 : 6.2), d = r * (0.95 + 1.2 * rnd());
-    heap.beginFill(shade(soil, 0.75 + 0.45 * rnd()), 1);
-    heap.drawPolygon(blob(x + Math.cos(q) * d, y + Math.sin(q) * d, r * (0.04 + 0.07 * rnd()), rnd, 0.9, 8));
-    heap.endFill();
-  }
-  // Валик по краю норы: разрыхлённый пол.
-  const rim = layerOf(root, r * 0.06);
-  rim.beginFill(mix(floor, soil, 0.6), 1);
-  rim.drawPolygon(blob(x, y, r * 1.15, rnd));
-  rim.endFill();
-  // Сама нора: от края к глубине; середина сдвинута к дальнему (верхнему) краю.
-  const pit = layerOf(root, r * 0.09);
-  const steps = [
-    [1.0, mix(soil, 0x1a120c, 0.4), 0],
-    [0.84, mix(soil, 0x120c08, 0.68), -0.04],
-    [0.66, 0x150f0a, -0.08],
-    [0.46, 0x0a0705, -0.1]
-  ];
-  for (const [k, c, dy] of steps) {
-    pit.beginFill(c, 1);
-    pit.drawPolygon(blob(x, y + dy * r, r * k, rng(b.seed + 7), 0.92));
-    pit.endFill();
-  }
-  // Ближний внутренний край на свету.
-  const lip = layerOf(root, r * 0.04);
-  lip.lineStyle(r * 0.08, shade(soil, 1.2), 0.5);
-  lip.arc(x, y - r * 0.02, r * 0.88, Math.PI * 0.18, Math.PI * 0.82);
 }
 
 // Нора сверху — карта высот, освещённая один раз. Единица длины — радиус норы r,
@@ -439,51 +350,27 @@ const MAX_SIDE = 1024;
 
 const rgb = (c) => new Float32Array([((c >> 16) & 255) / 255, ((c >> 8) & 255) / 255, (c & 255) / 255]);
 
-/**
- * Виды нор. dug — прежняя: глубокая воронка с большой кучей и длинной тенью.
- */
-export const STYLES = {
-  dug: { scale: 1, depth: 1.5, dark: 0.1, heap: 1, shadow: 0.5, relief: 0.75, outline: 0 },
-  soft: { scale: 0.85, depth: 0.85, dark: 0.42, heap: 0.55, shadow: 0.22, relief: 0.5, outline: 0 },
-  plain: { scale: 0.8, depth: 0.9, dark: 0.38, heap: 0, shadow: 0.2, relief: 0.5, outline: 0 },
-  shallow: { scale: 0.75, depth: 0.55, dark: 0.6, heap: 0.35, shadow: 0.15, relief: 0.4, outline: 0 },
-  mid: { scale: 0.9, depth: 1.15, dark: 0.22, heap: 0.6, shadow: 0.3, relief: 0.6, outline: 0 },
-  drawn: { scale: 0.9, depth: 1.1, dark: 0.25, heap: 0.55, shadow: 0.25, relief: 0.55, outline: 1 },
-  // Без дна: середина уходит в черноту, стенки у края видны.
-  hole: { scale: 0.85, depth: 1.3, dark: 0, heap: 0.45, shadow: 0.25, relief: 0.6, outline: 0, shaft: 1.6, slant: 0 },
-  tunnel: { scale: 0.85, depth: 1.3, dark: 0, heap: 0.45, shadow: 0.25, relief: 0.6, outline: 0, shaft: 1.6, slant: 0.4 },
-  bare: { scale: 0.8, depth: 1.3, dark: 0, heap: 0, shadow: 0.2, relief: 0.6, outline: 0, shaft: 1.6, slant: 0.3 },
-  tunnelDrawn: { scale: 0.85, depth: 1.3, dark: 0, heap: 0.45, shadow: 0.25, relief: 0.6, outline: 1, shaft: 1.6, slant: 0.4 },
-  // Семейство ходов с контуром: у каждой новой норы вид свой (по зерну).
-  spilled: { scale: 0.85, depth: 1.3, dark: 0, heap: 0, shadow: 0.25, relief: 0.6, outline: 1, shaft: 1.6, slant: 0.4, scatter: 3.5 },
-  long: { scale: 0.8, depth: 1.3, dark: 0, heap: 0.35, shadow: 0.25, relief: 0.6, outline: 1, shaft: 1.7, slant: 0.5, stretch: 1.45 },
-  narrow: { scale: 0.62, depth: 1.4, dark: 0, heap: 0.3, shadow: 0.2, relief: 0.6, outline: 1, shaft: 2, slant: 0.35, scatter: 1.5 },
-  mound: { scale: 0.8, depth: 1.3, dark: 0, heap: 0.85, shadow: 0.3, relief: 0.65, outline: 1, shaft: 1.6, slant: 0.4 },
-  wide: { scale: 1, depth: 1.2, dark: 0, heap: 0.2, shadow: 0.25, relief: 0.6, outline: 1, shaft: 1.5, slant: 0.3, stretch: 1.15, scatter: 2.5 }
-};
-
-/** Норы по умолчанию — ходы с контуром разного вида. */
-const TUNNELS = ["tunnelDrawn", "spilled", "long", "narrow", "mound", "wide"];
-
-/** Пробная картинка норы вида style в точке x, y (для сравнения видов). */
-export function previewPit(x, y, style, seed = 4242) {
-  return shadedPit({ x, y, size: 1, seed }, canvas.grid.size, STYLES[style]);
-}
+/** Виды нор — семейство ходов с контуром: у каждой новой норы вид свой (по зерну). */
+const STYLES = [
+  { scale: 0.85, depth: 1.3, dark: 0, heap: 0.45, shadow: 0.25, relief: 0.6, outline: 1, shaft: 1.6, slant: 0.4 },
+  // Земля рассыпана вокруг, без кучи.
+  { scale: 0.85, depth: 1.3, dark: 0, heap: 0, shadow: 0.25, relief: 0.6, outline: 1, shaft: 1.6, slant: 0.4, scatter: 3.5 },
+  // Длинный ход.
+  { scale: 0.8, depth: 1.3, dark: 0, heap: 0.35, shadow: 0.25, relief: 0.6, outline: 1, shaft: 1.7, slant: 0.5, stretch: 1.45 },
+  // Узкий лаз.
+  { scale: 0.62, depth: 1.4, dark: 0, heap: 0.3, shadow: 0.2, relief: 0.6, outline: 1, shaft: 2, slant: 0.35, scatter: 1.5 },
+  // С высокой кучей.
+  { scale: 0.8, depth: 1.3, dark: 0, heap: 0.85, shadow: 0.3, relief: 0.65, outline: 1, shaft: 1.6, slant: 0.4 },
+  // Широкий, с россыпью.
+  { scale: 1, depth: 1.2, dark: 0, heap: 0.2, shadow: 0.25, relief: 0.6, outline: 1, shaft: 1.5, slant: 0.3, stretch: 1.15, scatter: 2.5 }
+];
 
 /** Нора картинкой: шейдер считает её один раз, дальше — обычный спрайт. */
 function pitSprite(b, grid) {
-  try {
-    return shadedPit(b, grid);
-  } catch (err) {
-    console.warn(`${MODULE_ID} | burrow shader failed, drawing the simple pit`, err);
-    return vectorPit(b, grid);
-  }
-}
-
-function shadedPit(b, grid, style = STYLES[b.style] ?? STYLES[TUNNELS[b.seed % TUNNELS.length]]) {
+  const style = STYLES[b.seed % STYLES.length];
   const rnd = rng(b.seed);
   const r = grid * 0.36 * style.scale * Math.min(3, b.size ?? 1);
-  const floor = groundColor(b.x, b.y);
+  const floor = groundColor(b.x, b.y, b.level);
   const soil = freshSoil(floor);
   const a = rnd() * Math.PI * 2;
   const reach = 1.45 + 0.15 * rnd();
@@ -498,11 +385,11 @@ function shadedPit(b, grid, style = STYLES[b.style] ?? STYLES[TUNNELS[b.seed % T
     uSeed: (b.seed % 997) + 0.5,
     uFloor: rgb(floor),
     uSoil: rgb(soil),
-    uShaft: style.shaft ?? 0,
+    uShaft: style.shaft,
     uStretch: style.stretch ?? 1,
     uScatterK: style.scatter ?? 1,
     // Ход уходит прочь от кучи: землю выбрасывают назад.
-    uSlant: new Float32Array([-Math.cos(a) * (style.slant ?? 0), -Math.sin(a) * (style.slant ?? 0)]),
+    uSlant: new Float32Array([-Math.cos(a) * style.slant, -Math.sin(a) * style.slant]),
     uDepth: style.depth, uDark: style.dark, uHeapK: style.heap, uShadow: style.shadow, uRelief: style.relief, uOutline: style.outline
   }));
   const rt = PIXI.RenderTexture.create({ width: side, height: side });
@@ -516,18 +403,6 @@ function shadedPit(b, grid, style = STYLES[b.style] ?? STYLES[TUNNELS[b.seed % T
   return sp;
 }
 
-/** Запасной рисунок: слои многоугольников, если шейдер не собрался. */
-function vectorPit(b, grid) {
-  const root = new PIXI.Container();
-  drawPit(root, b, grid);
-  const box = root.getLocalBounds();
-  const tex = canvas.app.renderer.generateTexture(root, { resolution: 1, multisample: PIXI.MSAA_QUALITY.HIGH, region: box });
-  root.destroy({ children: true });
-  const sp = new PIXI.Sprite(tex);
-  sp.position.set(box.x, box.y);
-  return sp;
-}
-
 /** Высота пола этажа; нора без этажа (старая запись) — на земле. */
 function floorOf(levelId) {
   const e = levelId ? canvas.scene?.levels?.get(levelId)?.elevation : null;
@@ -536,7 +411,7 @@ function floorOf(levelId) {
 }
 
 function clearPits() {
-  for (const l of layers.values()) if (!l.destroyed) l.destroy({ children: true, texture: true });
+  for (const l of layers.values()) if (!l.destroyed) l.destroy({ children: true, texture: true, baseTexture: true });
   layers.clear();
   sprites.clear();
 }
@@ -550,7 +425,7 @@ const keyOf = (b) => `${b.x}:${b.y}:${b.seed}:${b.size ?? 1}:${b.level ?? ""}`;
  * новая нора — один новый спрайт.
  */
 export function drawBurrows() {
-  if (!canvas.ready || !canvas.primary || !game.settings.get(MODULE_ID, "enabled")) return clearPits();
+  if (!canvas.ready || !canvas.primary || !opt("enabled")) return clearPits();
   const list = canvas.scene?.flags?.[MODULE_ID]?.burrows ?? [];
   if (!list.length) return clearPits();
   const here = floorOf(canvas.level?.id);
@@ -588,7 +463,6 @@ export function drawBurrows() {
 export function registerBurrows() {
   Hooks.on("canvasReady", () => {
     actions.clear();
-    colors.clear();
     for (const t of canvas.tokens?.placeables ?? []) actions.set(t.id, t.document.movementAction);
     // Картинки пола могут догрузиться позже холста: цвет возьмём, когда всё на месте.
     setTimeout(() => drawBurrows(), 0);
@@ -626,7 +500,8 @@ export function registerBurrows() {
     if (prev === undefined || (prev === BURROW) === (now === BURROW)) return;
     dig(doc.parent, [{ ...centerOf(doc), size: sizeOf(doc), level: doc.level ?? null }]);
   });
-  Hooks.on("createToken", (doc) => actions.set(doc.id, doc.movementAction));
+  Hooks.on("createToken", (doc) => { if (doc.parent === canvas.scene) actions.set(doc.id, doc.movementAction); });
+  Hooks.on("deleteToken", (doc) => actions.delete(doc.id));
 
   // Окно сцены, «Окружение»: засыпать норы.
   Hooks.on("renderSceneConfig", (app, element) => {
