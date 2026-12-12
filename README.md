@@ -5,24 +5,24 @@
 A Foundry VTT 14 module that brings scene regions to life. A shader draws over
 the map image on every player's screen:
 
-- **water** — ripples, glints on the bottom, foam along the shore, and now and then a fish swims by: river fish (trout, perch, carp, pike), sea fish (mackerel, sea bream, cod, herring shoals), ornamental koi or no fish at all. Pick them with "Fish kind" in the region window or in the settings. Where they swim depends on the scene seed (the `seed` flag written by Cartographer; without it, the scene id), so every map has its own fish and all players see the same ones;
+- **water** — ripples, glints on the bottom, foam along the shore, and now and then a fish swims by: river fish (trout, perch, carp, pike), sea fish (mackerel, sea bream, cod, herring shoals), ornamental koi or no fish at all. Pick them with "Fish kind" in the region window or in the settings. Where they swim depends on the scene seed (the `seed` flag written by Kartograf; without it, the scene id), so every map has its own fish and all players see the same ones;
 - **lava** — breathing glowing veins, sparks, heat along the shore;
 - **swamp** — creeping murk and bubbles;
 - **fog** — slowly drifting wisps;
 - **fire and smoke** — a campfire seen from above: the flame is frames of a gas simulation with hot gas and a halo around it and embers glowing below; logs pop with a burst of sparks, coals crackle; hot air shimmers and bends everything under it — floor, tiles, tokens (except in Foundry's low performance mode); smoke drifts with the wind. Sliders: Flame, Air distortion, Sparks, Smoke; Hearth is either on the map or its own (stones, logs, coals). The "Wildfire" slider: 0 is a campfire in the middle of the region, from 0.5 up the whole region burns: flames of a second simulation over the area with a ragged edge, scorched ground and glowing embers below, more bald patches closer to 0.5; flames are thinner over tokens. At night the fire lights the ground around it;
 - **waterfall** — streams run along the region's "Direction" (90° is down), foam churns at the bottom edge, mist creeps past it and spray flickers; louder than a stream and heard four squares away;
-- **fountain** — for a round fountain in three bowls (Cartographer's built-in one): a low jet with drops in the middle, water spills over each rim with foam below, rings spread from the middle to the edge; babbles three squares away;
+- **fountain** — for a round fountain in three bowls (Kartograf's built-in one): a low jet with drops in the middle, water spills over each rim with foam below, rings spread from the middle to the edge; babbles three squares away;
 - **wind in the crowns** — tree crowns (tiles) sway, gusts roll through the forest;
-- **ship underway** — water has "Current" and "Current direction": the ship stands still, tokens walk the deck, and the water runs past the hull. The pattern and whitecaps drift, foam piles up at the bow, a churned wake and diverging arms trail behind the stern. The hole in the water region is the hull (Cartographer cuts water out under the deck and walls). Bottom glints and fish fade out underway — there is no bottom to see at sea;
-- **hammocks** — sway with the ship's roll: the hooks on the posts stay put, the canvas swings from side to side, all hammocks nearly in step. The tile flag `swing` holds the hook ends as fractions of the image from its middle; Cartographer sets it on hammocks itself;
-- **hover** — an airship or a balloon (tile) slowly drifts in a figure eight, turns a little and rises and sinks, while a soft shadow crawls over the ground and roofs below. In the tile window, "Appearance" tab, "Hover" — strength from 0 to 3. The gnome airship from Cartographer's steampunk set also spins its propellers and its runes pulse with light;
-- **afloat** — a sheet of paper, a float, a chip of wood (tile) lies on the water and barely bobs: it drifts a few hundredths of a cell and turns a couple of degrees, each tile in its own rhythm. In the tile window, "Appearance" tab, "Afloat" — strength from 0 to 3. Cartographer flags sheets of paper lying on water;
+- **ship underway** — water has "Current" and "Current direction": the ship stands still, tokens walk the deck, and the water runs past the hull. The pattern and whitecaps drift, foam piles up at the bow, a churned wake and diverging arms trail behind the stern. The hole in the water region is the hull (Kartograf cuts water out under the deck and walls). Bottom glints and fish fade out underway — there is no bottom to see at sea;
+- **hammocks** — sway with the ship's roll: the hooks on the posts stay put, the canvas swings from side to side, all hammocks nearly in step. The tile flag `swing` holds the hook ends as fractions of the image from its middle; Kartograf sets it on hammocks itself;
+- **hover** — an airship or a balloon (tile) slowly drifts in a figure eight, turns a little and rises and sinks, while a soft shadow crawls over the ground and roofs below. In the tile window, "Appearance" tab, "Hover" — strength from 0 to 3. The gnome airship from Kartograf's steampunk set also spins its propellers and its runes pulse with light;
+- **afloat** — a sheet of paper, a float, a chip of wood (tile) lies on the water and barely bobs: it drifts a few hundredths of a cell and turns a couple of degrees, each tile in its own rhythm. In the tile window, "Appearance" tab, "Afloat" — strength from 0 to 3. Kartograf flags sheets of paper lying on water;
 - **burning tiles** — the tile itself burns (a house, a tree, a cart): in the tile window, "Appearance" tab, "Fire" — smouldering, burning or ablaze. The fire is the same as the region one: tongues spread from the hearths in every direction and lean with the fire wind; a small crown burns as one hearth in the middle. Flames appear only where the image is opaque (a baked semi-transparent shadow does not burn) and sway with the crown; smoke drifts above tokens with the fire wind, with Foundry light and the crackle of a large bonfire around it.
-- **chimney smoke** — puffs rise from the chimneys on roofs, grow, lighten and drift with the scene wind ("Wind in the crowns" settings) over the neighbouring roofs too; when a token walks into the house and the roof fades, its smoke fades too. Cartographer marks the chimneys on the roof tile itself (flag `chimneys`: middle and size in scene pixels);
-- **windsock** — the striped cone bends away from its pole in the wind, and ripples run along the cloth (tile flag `sock`, the pole on the left of the image; Cartographer sets it itself);
-- **signal beacon** — on the steampunk beacon from Cartographer's set, branching discharges like on a Tesla coil jump from the lens to the brass ring, a new pattern several times a second, and the lens flickers with them.
-- **river and canal** — a water region with a current runs, and a rock standing in it (a hole in the region) gets foam at its upstream side and a churned trail with diverging arms behind it, so the water flows round the rock. The outer banks of the region stay clean: foam and wake come only from holes inside the region. Cartographer gives a canal its own region with its own current (`flows`), while the harbour beside it stands still;
-- **slewing crane** — the steam crane slowly turns on its platform by the given angle and back, with stops, and its shadow turns with it (tile flag `slew`: the axis as fractions of the image and the angle in degrees, plus is clockwise). Cartographer picks the side where the boom does not swing over houses;
+- **chimney smoke** — puffs rise from the chimneys on roofs, grow, lighten and drift with the scene wind ("Wind in tree crowns" settings) over the neighbouring roofs too; when a token walks into the house and the roof fades, its smoke fades too. Kartograf marks the chimneys on the roof tile itself (flag `chimneys`: middle and size in scene pixels);
+- **windsock** — the striped cone bends away from its pole in the wind, and ripples run along the cloth (tile flag `sock`, the pole on the left of the image; Kartograf sets it itself);
+- **signal beacon** — on the steampunk beacon from Kartograf's set, branching discharges like on a Tesla coil jump from the lens to the brass ring, a new pattern several times a second, and the lens flickers with them.
+- **river and canal** — a water region with a current runs, and a rock standing in it (a hole in the region) gets foam at its upstream side and a churned trail with diverging arms behind it, so the water flows round the rock. The outer banks of the region stay clean: foam and wake come only from holes inside the region. Kartograf gives a canal its own region with its own current (`flows`), while the harbour beside it stands still;
+- **slewing crane** — the steam crane slowly turns on its platform by the given angle and back, with stops, and its shadow turns with it (tile flag `slew`: the axis as fractions of the image and the angle in degrees, plus is clockwise). Kartograf picks the side where the boom does not swing over houses;
 - **mine carts** — carts ride along a rail path (tile flag `rail`: `path` in scene pixels, the first point is the depot in the dark of the mine, `lag` — how far the cart trails the head of the train, `cargo` — ore that is unloaded at the far end). The train rolls out of the dark, stops at the end, the ore disappears, and the empty carts go back into the mine and wait. Nearby you hear a low rumble and the double knock of the wheels on rail joints, a heavy knock at the stop — synthesised, on the "Ambient" volume slider, heard by the same listeners as scene sounds and through walls the same way, seven squares away.
 
 The water or lava itself must already be painted on the map: the module adds
@@ -30,7 +30,7 @@ motion, not a fill.
 
 ## Marking regions
 
-- **Cartographer** turns everything painted with a living material (water, lava,
+- **Kartograf** turns everything painted with a living material (water, lava,
   swamp — by texture name or by hand in the "Floor" panel) into regions on export.
 - **By hand** — the usual Foundry region tool: draw a region and add a
   "Wild Canvas effect" behavior to it; pick the effect, the fish and the speed there.
@@ -40,27 +40,27 @@ motion, not a fill.
 
 Players don't see the region as a region — only as the effect.
 
-The wind sways tiles flagged `flags.burn-living-map.wind`: Cartographer sets it
+The wind sways tiles flagged `flags.burn-living-map.wind`: Kartograf sets it
 on tree crowns on export. Flag your own tile from the console:
 `tile.document.setFlag("burn-living-map", "wind", 1)`.
 
 Tiles flagged `flags.burn-living-map.hover` (a number, the strength) float:
-Cartographer sets it on airships and balloons on export.
+Kartograf sets it on airships and balloons on export.
 
 Machines on a tile: fans spin, lamps smoulder and flare, leds blink. The module knows the assets of
-Cartographer's cyberpunk set by itself (flag `flags.burn-living-map.machine`, tile window, "Appearance"
+Kartograf's cyberpunk set by itself (flag `flags.burn-living-map.machine`, tile window, "Appearance"
 tab, "Machines"). Any other tile comes alive with its own layout, the flag `flags.burn-living-map.layout`:
 `{"fans": [[cx, cy, radius, speed]], "lamps": [[x, y, radius, "#rrggbb"]], "leds": [x, y, colour, …],
 "ledSize": 0.006}` — fractions of the picture (`leds`: x and y in thousandths, colour 0 cyan, 1 magenta).
-Cartographer 0.2.41 takes the layout from `live.json` in the asset folder.
+Kartograf 0.2.41 takes the layout from `live.json` in the asset folder.
 
 Tiles flagged `flags.burn-living-map.afloat` (a number, the strength) bob on the water:
-Cartographer sets it on paper and floats lying on water.
+Kartograf sets it on paper and floats lying on water.
 
 Crowns flagged `flags.burn-living-map.particles` emit particles: `leaves` —
 falling leaves (their colour is taken from the crown image; in water a leaf makes
 ripples, floats with the wind and sinks, in swamp it gets stuck, in lava and fire
-it burns up), `fireflies` — fireflies. Cartographer sets it by the forest's
+it burns up), `fireflies` — fireflies. Kartograf sets it by the forest's
 season; it exports a winter forest with Foundry's own snow. Density is the
 "Falling leaves and fireflies" setting. By hand:
 `tile.document.setFlag("burn-living-map", "particles", "leaves")`.
@@ -97,7 +97,7 @@ Nothing appears under roofs (tiles that block weather), in water, lava or swamp.
 ## Roofs
 
 A roof is a tile with fade occlusion and a light or weather restriction (the way the
-Cartographer exports them). A roof whose edge a token can see is shown whole from the
+Kartograf exports them). A roof whose edge a token can see is shown whole from the
 street: house walls no longer hide it in fog. You cannot look under it: tokens and doors
 inside are still seen only along a real line of sight. Door leaves lie on the ground,
 under roofs, and a door icon under an opaque roof is hidden from everyone, the GM too.
@@ -138,7 +138,7 @@ When a token walks, everyone hears footsteps on what it steps on. The surface is
 
 1. **A region with the "Footsteps: surface" behaviour** — hand marking, wins over everything: metal, stone, gravel, earth, grass, sand, snow, wood, creaky wood, water, mud, burning ground.
 2. **Wild Canvas regions**: water and waterfall — water (the first step splashes), swamp — mud, fire — crackling embers; lava gives no footsteps, it rumbles on its own; a cut-out (a bridge) — wood.
-3. **The floor of a Cartographer map**: on export it writes the `surfaces` flag to the scene — a letter per square, from the top floor layer (a road over a room floor, a room floor over terrain). Nothing to mark.
+3. **The floor of a Kartograf map**: on export it writes the `surfaces` flag to the scene — a letter per square, from the top floor layer (a road over a room floor, a room floor over terrain). Nothing to mark.
 4. Otherwise silence: other maps without marking are not guessed.
 
 A flying token (above 1 foot or "Fly") and a burrowing one make no steps. Walking (square by square) and running (dragging over several squares) have different paces. There are no own recordings of grass, sand and snow yet: grass and sand sound like earth, snow like gravel. Turn it off for yourself with the "Footsteps" setting; volume is the "Environment" slider.
@@ -167,17 +167,17 @@ Sliders take effect at once; closing the window without saving brings everything
 
 ## Object shadows
 
-Tiles flagged `flags.burn-living-map.shadow` (Cartographer 0.2.43+ exports every object this way, its picture without a shadow) get a shadow from the scene's sun: `flags.burn-living-map.shadows` — `angle` (where the shadow falls, degrees clockwise from "right"), `dist` and `blur` (grid cells), `opacity`, `fade` (0 — even, 1 — fades towards its end). The shadow is the tile's silhouette, black and blurred, baked once per picture (a hundred identical barrels share one texture); it lies right under its tile and follows it when the tile is moved, turned or hidden. On this computer only: "Object shadows" in the settings window.
+Tiles flagged `flags.burn-living-map.shadow` (Kartograf 0.2.43+ exports every object this way, its picture without a shadow) get a shadow from the scene's sun: `flags.burn-living-map.shadows` — `angle` (where the shadow falls, degrees clockwise from "right"), `dist` and `blur` (grid cells), `opacity`, `fade` (0 — even, 1 — fades towards its end). The shadow is the tile's silhouette, black and blurred, baked once per picture (a hundred identical barrels share one texture); it lies right under its tile and follows it when the tile is moved, turned or hidden. On this computer only: "Object shadows" in the settings window.
 
 ## Cloud shadows
 
-Scene window, "Ambience" tab: strength (0 is off) and density. Soft cloud shadows drift over the scene with the Wild Canvas wind; every 1–3 minutes a cloud covers the sun for a few seconds and the whole scene dims. Foundry lighting is unchanged: it is a layer of its own above the map, roofs and tokens. Shadows fade at night and soften in snow. Cartographer sets them for forests and town quarters.
+Scene window, "Ambience" tab: strength (0 is off) and density. Soft cloud shadows drift over the scene with the Wild Canvas wind; every 1–3 minutes a cloud covers the sun for a few seconds and the whole scene dims. Foundry lighting is unchanged: it is a layer of its own above the map, roofs and tokens. Shadows fade at night and soften in snow. Kartograf sets them for forests and town quarters.
 
 ## Place sounds
 
-**Scene sound** — scene window, "Miscellaneous" tab, next to the playlist: "Place sound". Seasonal forest, cave, dungeon, town, station, tavern, house. It loops over the whole scene. Cartographer sets it on export.
+**Scene sound** — scene window, "Miscellaneous" tab, next to the playlist: "Place sound". Seasonal forest, cave, dungeon, town, station, tavern, house. It loops over the whole scene. Kartograf sets it on export.
 
-**Sound inside** — any region can get a "Sound inside (Wild Canvas)" behavior (tavern, house…): while a token is in it, that sound plays and the scene sound fades; at the threshold they cross over within half a square. Cartographer outlines the rooms of houses and taverns this way and sets the seasonal forest as the scene sound.
+**Sound inside** — any region can get a "Sound inside (Wild Canvas)" behavior (tavern, house…): while a token is in it, that sound plays and the scene sound fades; at the threshold they cross over within half a square. Kartograf outlines the rooms of houses and taverns this way and sets the seasonal forest as the scene sound.
 
 **Area sound** — lava, water and swamp are heard over the region and within two squares of its edge, a campfire within five; closer is louder. Tokens listen, as with Foundry ambient sounds (for the GM, the selected ones). The recording is chosen in the region window, along with "Silent". "Volume" next to it (0–2, 1 is as recorded) sets how loud this region is — the sound inside it too; it is heard at once while the slider moves, before saving.
 
@@ -186,6 +186,8 @@ Scene window, "Ambience" tab: strength (0 is off) and density. Soft cloud shadow
 The overall volume is the "Environment" slider (a region's own volume is multiplied by it); turn it off for yourself with the "Place sounds" setting. Loops are stitched with a 3 s crossfade. Recordings are Freesound HQ previews (mp3), long ones trimmed to 2.5–3 minutes; loudness is levelled with multipliers in `scripts/ambience.js`.
 
 ### Recording credits
+
+The same list, with the fonts and images, is in [NOTICE.md](NOTICE.md).
 
 - `lava-loop.mp3` — "Lava loop.wav", Audionautics, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/), <https://freesound.org/s/133901/>
 - `forest-summer.mp3` — "BirdSongEaster2002NL.wav", HerbertBoland, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), <https://freesound.org/s/28312/>
