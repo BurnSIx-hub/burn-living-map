@@ -228,17 +228,19 @@ function row(k, short) {
   const s = setting(k);
   if (!s) return "";
   const value = game.settings.get(MODULE_ID, k);
-  let field;
+  let field, wide = false;
   if (s.type === Boolean) field = `<input type="checkbox" name="${s.id}" ${value ? "checked" : ""}>`;
   else if (s.choices) {
     const opts = Object.entries(s.choices).map(([v, l]) => `<option value="${esc(v)}" ${String(value) === v ? "selected" : ""}>${esc(loc(l))}</option>`).join("");
     field = `<select name="${s.id}" data-dtype="Number">${opts}</select>`;
+    // Длинное (перечень рыб) рядом с подписью не помещается: список — строкой ниже.
+    wide = short && Object.values(s.choices).some((l) => loc(l).length > 24);
   } else if (s.range) {
     const { min, max, step } = s.range;
     field = `<range-picker name="${s.id}" value="${Number(value)}" min="${min}" max="${max}" step="${step}"></range-picker>`;
   } else field = `<input type="number" name="${s.id}" value="${Number(value)}">`;
   const tip = s.hint ? ` data-tooltip="${esc(loc(s.hint))}"` : "";
-  return `<div class="form-group"><label${tip}>${esc(short ? label(k, s) : loc(s.name))}</label><div class="form-fields">${field}</div></div>`;
+  return `<div class="form-group${wide ? " blm-wide" : ""}"><label${tip}>${esc(short ? label(k, s) : loc(s.name))}</label><div class="form-fields">${field}</div></div>`;
 }
 
 /** Подпись без приставки эффекта: в группе «Вода» не нужно «Вода: рябь». */
