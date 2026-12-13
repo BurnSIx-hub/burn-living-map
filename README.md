@@ -102,6 +102,8 @@ street: house walls no longer hide it in fog. You cannot look under it: tokens a
 inside are still seen only along a real line of sight. Door leaves lie on the ground,
 under roofs, and a door icon under an opaque roof is hidden from everyone, the GM too.
 Doors in outer walls stay visible. On the Walls layer all icons show.
+Only the opaque part of the picture is revealed: the clear corners of a tent, the notch of an
+L-shaped roof and an open courtyard stay in fog. The `outline` flag sets a contour of your own.
 
 ## Burrows
 
