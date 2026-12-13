@@ -658,12 +658,17 @@ Hooks.on("renderTileConfig", (app, element) => {
   const now = app.document.flags?.[MODULE_ID]?.machine ?? "";
   const set = document.createElement("fieldset");
   set.className = `${MODULE_ID}-machine`;
+  // Полная подпись в поле не помещается: в списке название, что движется — в подсказке.
+  const option = (v) => {
+    const full = loc(`Machine.${v || "none"}`);
+    return `<option value="${v}" title="${full}" ${v === now ? "selected" : ""}>${full.split(":")[0]}</option>`;
+  };
   set.innerHTML = `
     <legend>🔥 ${loc("Machine.Title")}</legend>
     <div class="form-group">
       <label>${loc("Machine.Label")}</label>
       <div class="form-fields"><select name="flags.${MODULE_ID}.machine">
-        ${["", ...Object.keys(LAYOUTS)].map((v) => `<option value="${v}" ${v === now ? "selected" : ""}>${loc(`Machine.${v || "none"}`)}</option>`).join("")}
+        ${["", ...Object.keys(LAYOUTS)].map(option).join("")}
       </select></div>
       <p class="hint">${loc("Machine.Hint")}</p>
     </div>`;
