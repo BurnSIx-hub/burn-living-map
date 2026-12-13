@@ -7,13 +7,14 @@
 // по настоящей линии взгляда). Крыша, что сейчас растворилась (под ней свой токен),
 // не дорисовывается: внутри видно как обычно.
 //
-// Виден ли край — решает сам Foundry (`testVisibility`): днём под общим светом
-// токен видит всю улицу, а круг его зрения бывает в клетку.
+// Виден ли край — по тому же полю зрения и свету, что рисует Foundry (см. `spotter`):
+// днём под общим светом токен видит всю улицу, а круг его зрения бывает в клетку.
 //
 // Контур крыши — пометка тайла `outline` (Картограф кладёт её крышам из OSM:
 // кольца в долях тайла, двор — `hole`). У повёрнутого дома прямоугольник тайла
 // захватывает улицу и чужие дворы: по нему край не виден, а раскрылось бы лишнее.
-// Без пометки контур — прямоугольник тайла (свои крыши Картографа такие и есть).
+// Без пометки контур снимается с картинки: прозрачные углы палатки или Г-образной
+// крыши с чужой карты — это улица, раскрывать их нельзя (см. `silhouette`).
 //
 // Значок двери под непрозрачной крышей не показывается никому, и Мастеру тоже:
 // на крыше он висел поверх черепицы. Дверь в наружной стене остаётся — её край
@@ -42,21 +43,29 @@ function isRoof(tile) {
   return !!(d.restrictions?.light || d.restrictions?.weather);
 }
 
+/** Крыша чужого модуля, который сам раскрывает её в тумане: второй раз не нужно. */
+function handled(tile) {
+  const own = tile.document.flags?.["empyrea-api"];
+  return !!(own?.roofFogReveal || own?.roof) && !!game.modules.get("empyrea-api")?.active;
+}
+
 function roofs() {
   if (!canvas.ready || !canvas.tiles) return [];
   return canvas.tiles.placeables.filter(isRoof);
 }
 
-/** Точка тайла по долям (0..1 от левого верхнего угла) — на сцену, с поворотом.
- * x, y документа — середина тайла. */
-function placer(tile) {
-  const d = tile.document;
+/** Точка по долям (0..1 от левого верхнего угла) — на сцену, с поворотом: доли тайла
+ * или его картинки — та бывает отражена, растянута или вписана в тайл не целиком. */
+function placer(tile, picture) {
+  const d = tile.document, m = tile.mesh;
   const s = d.shape ?? d;
-  const { width: w, height: h } = d;
+  const w = picture ? m.texture.width * m.scale.x : d.width;
+  const h = picture ? m.texture.height * m.scale.y : d.height;
+  const [ax, ay] = [s.anchorX ?? 0.5, s.anchorY ?? 0.5];
   const r = (((s.rotation ?? d.rotation) || 0) * Math.PI) / 180;
   const [c, sn] = [Math.cos(r), Math.sin(r)];
   return (u, v) => {
-    const x = (u - 0.5) * w, y = (v - 0.5) * h;
+    const x = (u - ax) * w, y = (v - ay) * h;
     return { x: s.x + x * c - y * sn, y: s.y + x * sn + y * c };
   };
 }
@@ -71,6 +80,111 @@ function inRings(rings, p) {
     }
   }
   return c;
+}
+
+/** Длинная сторона картинки, по которой снимается контур, в точках. */
+const TRACE = 192;
+/** Контуры картинок в долях: у сотни одинаковых крыш он один. */
+const traced = new WeakMap();
+
+/**
+ * Контур непрозрачной части картинки: кольца в её долях, просветы — `hole`.
+ * Тонкое (верёвки палатки) и мелкое (меньше сотой доли крыши) не в счёт.
+ */
+function silhouette(tex) {
+  const base = tex.baseTexture, f = tex.frame;
+  const key = `${base.uid},${f.x},${f.y},${f.width},${f.height}`;
+  const old = traced.get(tex);
+  if (old?.key === key) return old.rings;
+  const scale = Math.min(1, TRACE / (Math.max(tex.width, tex.height) * tex.resolution));
+  const a = foundry.canvas.TextureLoader.getTextureAlphaData(tex, scale);
+  const rings = a ? trace(a) : [];
+  traced.set(tex, { key, rings });
+  return rings;
+}
+
+function trace({ width, height, minX, minY, maxX, maxY, data }) {
+  const w = maxX - minX, h = maxY - minY, W = w + 2;
+  if (w < 1 || h < 1) return [];
+  // Порог — половина от самого плотного: у полупрозрачного навеса контур тоже есть, у тени — нет.
+  let top = 0;
+  for (const v of data) if (v > top) top = v;
+  if (!top) return [];
+  // Поле с пустой каймой: обходу не нужно следить за краями.
+  const solid = new Uint8Array(W * (h + 2));
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (data[y * w + x] * 2 >= top) solid[(y + 1) * W + x + 1] = 1;
+  // Тонкие хвосты долой: остаётся то, где помещается квадрат 3 на 3 (у края картинки — до края).
+  const full = (x, y) => solid[Math.min(h, Math.max(1, y)) * W + Math.min(w, Math.max(1, x))];
+  const core = new Uint8Array(solid.length), body = new Uint8Array(solid.length);
+  const around = (x, y, test) => {
+    for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) if (test(x + i, y + j)) return true;
+    return false;
+  };
+  for (let y = 1; y <= h; y++) for (let x = 1; x <= w; x++) if (!around(x, y, (i, j) => !full(i, j))) core[y * W + x] = 1;
+  for (let y = 1; y <= h; y++) for (let x = 1; x <= w; x++) if (around(x, y, (i, j) => core[j * W + i])) body[y * W + x] = 1;
+
+  // Рёбра между полным и пустым, полное справа: вправо, вниз, влево, вверх.
+  const DX = [1, 0, -1, 0], DY = [0, 1, 0, -1];
+  const at = (x, y) => body[y * W + x];
+  const edge = (x, y, d) => d === 0 ? at(x, y) && !at(x, y - 1) : d === 1 ? at(x - 1, y) && !at(x, y)
+    : d === 2 ? at(x - 1, y - 1) && !at(x - 1, y) : at(x, y - 1) && !at(x - 1, y - 1);
+  const seen = new Uint8Array(W * (h + 2));
+  const rings = [];
+  for (let y = 1; y <= h; y++) {
+    for (let x = 1; x <= w; x++) {
+      // Кольцо замкнуто, значит, где-то идёт вправо: с такого ребра и начинаем.
+      if (!edge(x, y, 0) || seen[y * W + x]) continue;
+      const pts = [];
+      let cx = x, cy = y, d = 0, last = -1;
+      do {
+        if (d === 0) seen[cy * W + cx] = 1;
+        if (d !== last) pts.push([cx, cy]);
+        last = d;
+        cx += DX[d];
+        cy += DY[d];
+        // В углу, где клетки сходятся наискось, держаться своей: сперва направо.
+        d = [(d + 1) % 4, d, (d + 3) % 4].find((n) => edge(cx, cy, n)) ?? d;
+      } while (cx !== x || cy !== y || d !== 0);
+      rings.push({ pts, area: areaOf(pts) });
+    }
+  }
+  const least = Math.max(0, ...rings.map((r) => r.area)) / 100;
+  return rings.filter((r) => Math.abs(r.area) > least).map((r) => ({
+    points: simplify(r.pts).flatMap(([x, y]) => [(x - 1 + minX) / width, (y - 1 + minY) / height]),
+    hole: r.area < 0
+  })).filter((r) => r.points.length >= 6);
+}
+
+/** Площадь со знаком: наружные кольца — с плюсом, просветы — с минусом. */
+function areaOf(pts) {
+  let s = 0;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) s += pts[j][0] * pts[i][1] - pts[i][0] * pts[j][1];
+  return s / 2;
+}
+
+/** Кольцо без лесенки точек: лишние ближе `tol` к прямой убраны (Дуглас — Пекер). */
+function simplify(pts, tol = 1.1) {
+  const off = (p, a) => Math.hypot(p[0] - a[0], p[1] - a[1]);
+  const far = (list, a) => list.reduce((m, p, i) => off(p, a) > off(list[m], a) ? i : m, 0);
+  // Кольцо режем в двух дальних друг от друга точках: они точно углы.
+  const i0 = far(pts, pts[0]), ring = [...pts.slice(i0), ...pts.slice(0, i0 + 1)];
+  const mid = far(ring, ring[0]);
+  const keep = new Uint8Array(ring.length);
+  keep[0] = keep[mid] = 1;
+  const jobs = [[0, mid], [mid, ring.length - 1]];
+  while (jobs.length) {
+    const [a, b] = jobs.pop();
+    const [ax, ay] = ring[a], dx = ring[b][0] - ax, dy = ring[b][1] - ay, len = Math.hypot(dx, dy) || 1;
+    let best = tol, at = -1;
+    for (let i = a + 1; i < b; i++) {
+      const dist = Math.abs((ring[i][0] - ax) * dy - (ring[i][1] - ay) * dx) / len;
+      if (dist > best) { best = dist; at = i; }
+    }
+    if (at < 0) continue;
+    keep[at] = 1;
+    jobs.push([a, at], [at, b]);
+  }
+  return ring.filter((_p, i) => keep[i]);
 }
 
 /** Точки чуть снаружи крыши вдоль каждой стены (и внутрь дворов): видна хоть
@@ -98,24 +212,30 @@ function rimOf(rings) {
 }
 
 /** Контур крыши на сцене, её край и рамка; считаем заново, только когда тайл
- * сдвинули, повернули или растянули. */
+ * сдвинули, повернули, растянули или сменили пометку. */
 const shapes = new WeakMap();
 function shapeOf(tile) {
   const d = tile.document;
-  const s = d.shape ?? d;
-  const sig = [s.x, s.y, d.width, d.height, s.rotation ?? d.rotation].join(",");
-  const old = shapes.get(tile);
-  if (old?.sig === sig) return old;
-  const at = placer(tile);
+  const s = d.shape ?? d, m = tile.mesh, tex = m.texture;
+  const sig = [s.x, s.y, d.width, d.height, s.rotation ?? d.rotation, m.scale.x, m.scale.y, tex?.valid && tex.baseTexture.uid].join(",");
   const own = d.flags?.[MODULE_ID]?.outline;
-  let rings = Array.isArray(own)
-    ? own.filter((r) => r?.points?.length >= 6).map((r) => {
-        const pts = [];
-        for (let i = 0; i + 1 < r.points.length; i += 2) pts.push(at(r.points[i], r.points[i + 1]));
-        return { pts, hole: !!r.hole };
-      })
-    : [];
-  if (!rings.length) rings = [{ pts: [at(0, 0), at(1, 0), at(1, 1), at(0, 1)], hole: false }];
+  const old = shapes.get(tile);
+  if (old?.sig === sig && old.own === own) return old;
+  let list = Array.isArray(own) ? own.filter((r) => r?.points?.length >= 6) : [];
+  const picture = !list.length;
+  if (picture && tex?.valid) list = silhouette(tex);
+  const at = placer(tile, picture);
+  const rings = list.map((r) => {
+    const pts = [];
+    for (let i = 0; i + 1 < r.points.length; i += 2) pts.push(at(r.points[i], r.points[i + 1]));
+    return { pts, hole: !!r.hole };
+  });
+  // Картинка пуста или ещё не загружена: крыши нет.
+  if (!rings.length) {
+    const none = { sig, own, rings, rim: [], parts: [], box: new PIXI.Rectangle(), inner: [], last: 0 };
+    shapes.set(tile, none);
+    return none;
+  }
   const all = rings.flatMap((r) => r.pts);
   const xs = all.map((p) => p.x), ys = all.map((p) => p.y);
   const pad = canvas.grid.size;
@@ -129,11 +249,14 @@ function shapeOf(tile) {
       if (inRings(rings, q)) inner.push(q);
     }
   }
-  // Край — вперемешку пачками: хватает одной видной точки, и чаще всего она в первой же.
-  const rim = rimOf(rings);
-  const n = Math.ceil(rim.length / 8);
-  const rims = Array.from({ length: n }, (_, i) => rim.filter((_p, k) => k % n === i));
-  const shape = { sig, rings, rims, box, inner };
+  // Край — вразбивку: хватает одной видной точки, и соседние подряд мало что добавляют.
+  const edge = rimOf(rings), n = Math.ceil(edge.length / 8);
+  const rim = Array.from({ length: n }, (_, i) => edge.filter((_p, k) => k % n === i)).flat();
+  // Что рисовать в маску: каждое внешнее кольцо со своими дворами-дырами.
+  const flat = (r) => r.pts.flatMap((p) => [p.x, p.y]);
+  const holes = rings.filter((r) => r.hole);
+  const parts = rings.filter((r) => !r.hole).map((outer) => ({ outer: flat(outer), holes: holes.filter((h) => inRings([outer], h.pts[0])).map(flat) }));
+  const shape = { sig, own, rings, rim, parts, box, inner, last: 0 };
   shapes.set(tile, shape);
   return shape;
 }
@@ -176,7 +299,7 @@ export function opened(tile) {
 function keepTokenOpened(open) {
   const removed = [];
   if (!open.size || !canvas.effects.visionSources.some((s) => s.active)) return removed;
-  const tiles = roofs();
+  const tiles = roofs().filter((t) => !handled(t));
   if (!tiles.length) return removed;
   const tokens = canvas.tokens._getOccludableTokens?.() ?? [];
   for (const s of [...open]) {
@@ -194,16 +317,49 @@ function inside(tile, p) {
   return sh.box.contains(p.x, p.y) && inRings(sh.rings, p);
 }
 
-/** Крыша в маску видимости: каждое внешнее кольцо со своими дворами-дырами. */
-function drawRoof(sight, rings) {
-  const flat = (r) => r.pts.flatMap((p) => [p.x, p.y]);
-  const holes = rings.filter((r) => r.hole);
-  for (const outer of rings.filter((r) => !r.hole)) {
-    sight.drawPolygon(flat(outer));
-    const own = holes.filter((h) => inRings([outer], h.pts[0]));
-    if (!own.length) continue;
+/**
+ * Видит ли точку земли хоть один из токенов — быстро: `testVisibility` ядра заводит запись на
+ * каждую точку, а модули зрения (vision-5e) прогоняют по ней все виды чувств, и так каждый
+ * кадр шага. Видно то же, что ядро рисует в маску: круг зрения, а дальше него — освещённое.
+ */
+function spotter(sources) {
+  const level = canvas.level, elevation = level?.elevation.base ?? 0;
+  const lamps = canvas.effects.lightSources.filter((l) => l.active && l.data.vision);
+  const Mode = foundry.canvas.perception.DetectionMode;
+  // С другой высоты взгляд упирается ещё и в полы с потолками — это спросить у ядра.
+  const blocked = (s, point) => s.origin.elevation !== elevation && Mode._testCollision(s, { point, level }, s.los);
+  return ({ x, y }) => {
+    const point = { x, y, elevation };
+    let lit = null;
+    for (const s of sources) {
+      if (s.radius > 0 && s.shape.contains(x, y) && !blocked(s, point)) return true;
+      if (lit === false || !(s.lightRadius > 0) || !s.light.contains(x, y)) continue;
+      lit ??= canvas.effects.testInsideLight(point);
+      if (lit && !blocked(s, point)) return true;
+    }
+    return lamps.some((l) => l.testPoint(point));
+  };
+}
+
+/** Виден ли край крыши. Точка, видная в прошлый раз, обычно видна и теперь — с неё и начать. */
+function rimSeen(sh, sees) {
+  const { rim, last } = sh;
+  for (let i = 0; i < rim.length; i++) {
+    const k = (last + i) % rim.length;
+    if (!sees(rim[k])) continue;
+    sh.last = k;
+    return true;
+  }
+  return false;
+}
+
+/** Крыша в маску видимости. */
+function drawRoof(sight, parts) {
+  for (const { outer, holes } of parts) {
+    sight.drawPolygon(outer);
+    if (!holes.length) continue;
     sight.beginHole();
-    for (const h of own) sight.drawPolygon(flat(h));
+    for (const h of holes) sight.drawPolygon(h);
     sight.endHole();
   }
 }
@@ -215,12 +371,13 @@ function drawSeenRoofs(group) {
   const sources = [...canvas.effects.visionSources].filter((s) => s.active && !s.isPreview && !s.isBlinded);
   if (!sources.length) return;
   const reach = sources.map((s) => s.los?.bounds ?? s.los?.getBounds?.()).filter(Boolean);
+  const sees = spotter(sources);
   for (const tile of roofs()) {
-    if (opened(tile)) continue;
+    if (handled(tile) || opened(tile)) continue;
     const sh = shapeOf(tile);
     // Крыша далеко за линией взгляда всех токенов — край не проверяем.
     if (reach.length && !reach.some((b) => b.intersects(sh.box))) continue;
-    if (sh.rims.some((part) => canvas.visibility.testVisibility(part, { tolerance: 0 }))) drawRoof(sight, sh.rings);
+    if (rimSeen(sh, sees)) drawRoof(sight, sh.parts);
   }
 }
 
@@ -238,7 +395,7 @@ function closedRoofs() {
 /** Обе стороны двери (на полклетки от неё) под непрозрачной крышей, что выше её пола. */
 function underRoof(wall) {
   const floor = floorOf(wall.document);
-  const list = closedRoofs().filter((t) => !t.mesh?.destroyed && t.document.elevation > floor);
+  const list = closedRoofs().filter((t) => t.mesh && !t.mesh.destroyed && t.document.elevation > floor);
   if (!list.length) return false;
   const [x, y] = wall.midpoint;
   const ray = wall.toRay();
