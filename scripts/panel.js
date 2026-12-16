@@ -24,7 +24,7 @@ const keys = [];
 
 /** Карточки эффектов: ползунки мира по группам. Вырез — без ползунков. */
 const CARDS = [
-  { id: "water", hint: "BLM.Effect.Hint", groups: { Surface: ["ripple", "foam", "caustic", "glint"], Fish: ["fish", "fishKind"], Current: ["current", "drift"] } },
+  { id: "water", hint: "BLM.Panel.WaterHint", groups: { Surface: ["ripple", "foam", "caustic", "glint"], Fish: ["fish", "fishKind"] } },
   { id: "waterfall", hint: "BLM.Panel.WaterfallHint", groups: { Streams: ["streaks", "spray"] } },
   { id: "fountain", hint: "BLM.Effect.FountainHint", groups: { Jet: ["jet", "spill"] } },
   { id: "lava", hint: "BLM.Effect.Hint", groups: { Heat: ["glow", "sparks"] } },
@@ -37,11 +37,11 @@ const CARDS = [
 ];
 
 /**
- * Не в окне: направление водопада у каждой области своё (поведение области). Общая
- * настройка осталась только для областей без своего направления, и ползунок здесь
- * поворачивал бы их все разом.
+ * Не в окне: направление водопада, течение и куда течёт вода — у каждой области свои
+ * (поведение области). Общая настройка осталась только для областей без своего
+ * значения, и ползунок здесь менял бы их все разом.
  */
-const HIDDEN = ["flow"];
+const HIDDEN = ["flow", "current", "drift"];
 
 /** Переключатели этого компьютера — полоса внизу окна. */
 const SWITCHES = ["enabled", "ambience", "footsteps", "groundWeather", "objectShadows"];
