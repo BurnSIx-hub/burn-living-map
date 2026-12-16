@@ -11,7 +11,8 @@
 // и огне токен горит — кольцо пламени шейдером (`TOKEN_FIRE`), дым, искры.
 // Всё рисует каждый игрок у себя, документы не меняются. Частицы в основной группе
 // холста: листья и искры над токенами, круги и тени — на земле под ними; туман
-// войны и зрение прячут и то и другое.
+// войны и зрение прячут и то и другое. Сквозь стену лист и светлячок не летят: за
+// стеной на карте — дом под крышей, а крыша прячется, когда в доме токен.
 
 import { wind } from "./wind.js";
 import { VERT, TOKEN_FIRE } from "./shaders.js";
@@ -377,6 +378,7 @@ function clearParticles() {
   layer = ground = under = over = shine = null;
   sources = [];
   surfaces = null;
+  walls = null;
   dryAll();
   wet = false;
 }
@@ -421,6 +423,62 @@ function ripple(src, x, y, grid, { size = 0.45, delay = 0, alpha = 0.45, tint = 
   s.tint = tint;
   s.position.set(x, y);
   live.push({ src, kind: "ripple", sprite: s, age: -delay, life, x, y, size: (grid * size) / 32, peak: alpha, from });
+}
+
+/**
+ * Стены текущего уровня, что держат шаг или взгляд (открытая дверь не держит),
+ * разложенные по ячейкам в две клетки: на лист за кадр — одна-две ячейки, а не
+ * все стены сцены. Собирается заново после правки стен и при смене уровня.
+ */
+let walls = null;
+function wallCells() {
+  const level = canvas.level?.id ?? null;
+  if (walls?.level === level) return walls;
+  const size = canvas.grid.size * 2;
+  const cells = new Map();
+  for (const e of canvas.edges?.values() ?? []) {
+    if (e.type !== "wall" || !(e.move || e.sight)) continue;
+    const x0 = Math.floor(Math.min(e.a.x, e.b.x) / size), x1 = Math.floor(Math.max(e.a.x, e.b.x) / size);
+    const y0 = Math.floor(Math.min(e.a.y, e.b.y) / size), y1 = Math.floor(Math.max(e.a.y, e.b.y) / size);
+    for (let i = x0; i <= x1; i++) {
+      for (let j = y0; j <= y1; j++) {
+        const key = cellKey(i, j);
+        const seg = [e.a.x, e.a.y, e.b.x, e.b.y];
+        if (cells.has(key)) cells.get(key).push(seg);
+        else cells.set(key, [seg]);
+      }
+    }
+  }
+  walls = { level, size, cells };
+  return walls;
+}
+
+/** Номер ячейки; сцена с отступом укладывается в ±32768 ячеек по каждой оси. */
+const cellKey = (i, j) => (i + 32768) * 65536 + (j + 32768);
+
+/** Путь из (ax, ay) в (bx, by) пересекает стену. Тысячи раз за кадр — без объектов. */
+function blocked(ax, ay, bx, by) {
+  const { size, cells } = wallCells();
+  if (!cells.size) return false;
+  const x0 = Math.floor(Math.min(ax, bx) / size), x1 = Math.floor(Math.max(ax, bx) / size);
+  const y0 = Math.floor(Math.min(ay, by) / size), y1 = Math.floor(Math.max(ay, by) / size);
+  for (let i = x0; i <= x1; i++) {
+    for (let j = y0; j <= y1; j++) {
+      const list = cells.get(cellKey(i, j));
+      if (!list) continue;
+      for (const [cx, cy, dx, dy] of list) {
+        // Концы пути по разные стороны стены, а концы стены — по разные стороны пути.
+        const s1 = (dx - cx) * (ay - cy) - (dy - cy) * (ax - cx);
+        const s2 = (dx - cx) * (by - cy) - (dy - cy) * (bx - cx);
+        if ((s1 > 0 && s2 > 0) || (s1 < 0 && s2 < 0)) continue;
+        const s3 = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+        const s4 = (bx - ax) * (dy - ay) - (by - ay) * (dx - ax);
+        if ((s3 > 0 && s4 > 0) || (s3 < 0 && s4 < 0)) continue;
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /** Видимая часть сцены с запасом: за экраном ничего не выпускаем. */
@@ -521,18 +579,24 @@ function shade(c, k) {
 
 function spawn(src, cx, cy, radius, grid) {
   const kind = src.kind;
-  const a = Math.random() * Math.PI * 2;
-  const p = { src, kind, age: 0, seed: Math.random() * 100 };
+  // Листья — с края и из глубины кроны, а не из самой середины; светлячки бродят
+  // под кроной и вокруг неё. Крона над стеной дома: за стеной не рождаются.
+  let x, y;
+  for (let tries = 0; ; tries++) {
+    if (tries === 4) return;
+    const a = Math.random() * Math.PI * 2;
+    const r = radius * (kind === "leaves" ? 0.35 + 0.6 * Math.sqrt(Math.random()) : 0.3 + 0.9 * Math.random());
+    x = cx + Math.cos(a) * r;
+    y = cy + Math.sin(a) * r;
+    if (!blocked(cx, cy, x, y)) break;
+  }
+  const p = { src, kind, age: 0, seed: Math.random() * 100, x, y };
   if (kind === "leaves") {
     const tex = textures.leaves[Math.floor(Math.random() * textures.leaves.length)];
     p.shadow = sprite(tex, under);
     p.shadow.tint = 0x000000;
     p.sprite = sprite(tex, over);
-    // С края и из глубины кроны, а не из самой середины.
-    const r = radius * (0.35 + 0.6 * Math.sqrt(Math.random()));
     src.colors ??= crownTones(src.tile);
-    p.x = cx + Math.cos(a) * r;
-    p.y = cy + Math.sin(a) * r;
     p.fall = 4 + Math.random() * 3;
     p.life = p.fall + 2.5;
     p.size = grid * (0.15 + Math.random() * 0.07) / LEAF;
@@ -552,10 +616,6 @@ function spawn(src, cx, cy, radius, grid) {
     p.bug = sprite(textures.bug, over);
     p.lamp = sprite(textures.fireflies, shine, true);
     p.parts = [p.glow, p.bug, p.lamp];
-    // Светлячки бродят под кроной и вокруг неё.
-    const r = radius * (0.3 + 0.9 * Math.random());
-    p.x = cx + Math.cos(a) * r;
-    p.y = cy + Math.sin(a) * r;
     p.life = 9 + Math.random() * 8;
     p.size = (grid * (0.55 + Math.random() * 0.3)) / 32;
     p.color = Math.random() < 0.7 ? 0xd8ff6a : Math.random() < 0.5 ? 0x9fe8ff : 0xffd27a;
@@ -586,7 +646,15 @@ function move(p, dt, t, air, grid) {
       const gust = 0.6 + 0.4 * Math.sin(t * 0.7 + p.seed);
       p.x += (air.dx * push * 0.32 * gust) * dt;
       p.y += (air.dy * push * 0.32 * gust + grid * 0.12) * dt;
-      const lx = p.x - air.dy * side, ly = p.y + air.dx * side;
+      let lx = p.x - air.dy * side, ly = p.y + air.dx * side;
+      // Упёрся в стену — скользит вдоль неё, а нет хода — прижат к ней ветром.
+      if (blocked(s.x, s.y, lx, ly)) {
+        const [nx, ny] = !blocked(s.x, s.y, lx, s.y) ? [lx, s.y] : !blocked(s.x, s.y, s.x, ly) ? [s.x, ly] : [s.x, s.y];
+        p.x += nx - lx;
+        p.y += ny - ly;
+        lx = nx;
+        ly = ny;
+      }
       s.position.set(lx, ly);
       // Кружит быстрее на размахе качания, медленнее в крайних точках.
       s.rotation += p.spin * dt * (0.6 + 0.8 * Math.abs(Math.cos(p.age * 2.1 + p.seed)));
@@ -603,7 +671,8 @@ function move(p, dt, t, air, grid) {
       sh.position.set(lx + h * 0.35, ly + h * 0.6);
       sh.rotation = s.rotation;
       sh.scale.copyFrom(s.scale);
-      sh.alpha = s.alpha * (0.12 + 0.2 * f);
+      // Тень за стеной легла бы на крышу или в дом — её там нет.
+      sh.alpha = blocked(lx, ly, sh.x, sh.y) ? 0 : s.alpha * (0.12 + 0.2 * f);
     } else {
       if (p.surface === undefined) land(p, grid);
       if (p.surface === "water" || p.surface === "swamp") float(p, dt, t, air, grid);
@@ -715,8 +784,14 @@ function firefly(p, dt, t, air, grid) {
   if (Math.random() < dt * 0.4) p.heading += (Math.random() - 0.5) * 2.2;
   p.heading += Math.sin(t * 0.8 + p.seed) * 1.6 * dt;
   const speed = grid * (p.hover > 0 ? 0.04 : 0.26);
-  p.x += Math.cos(p.heading) * speed * dt + air.dx * push * 0.05 * dt;
-  p.y += Math.sin(p.heading) * speed * dt + air.dy * push * 0.05 * dt;
+  const nx = p.x + Math.cos(p.heading) * speed * dt + air.dx * push * 0.05 * dt;
+  const ny = p.y + Math.sin(p.heading) * speed * dt + air.dy * push * 0.05 * dt;
+  // У стены разворачивается.
+  if (blocked(p.x, p.y, nx, ny)) p.heading += Math.PI;
+  else {
+    p.x = nx;
+    p.y = ny;
+  }
   const h = (p.h + 0.12 * Math.sin(p.age * 1.7 + p.seed)) * grid;
   // Вспышка: сразу загорается, гаснет за полсекунды.
   p.flash -= dt;
@@ -782,7 +857,7 @@ function float(p, dt, t, air, grid) {
   const vy = (air.dy * air.force * 0.07 + Math.sin(p.cur) * 0.04) * grid * speed;
   const nx = p.x + vx * dt, ny = p.y + vy * dt;
   // К берегу прибило — дальше не плывёт.
-  if (surfaceAt(nx, ny) === p.surface) {
+  if (surfaceAt(nx, ny) === p.surface && !blocked(p.x, p.y, nx, ny)) {
     p.x = nx;
     p.y = ny;
   }
@@ -1097,6 +1172,7 @@ export function registerParticles() {
   });
   Hooks.on("canvasReady", () => rebuildParticles());
   Hooks.on("canvasTearDown", () => clearParticles());
+  for (const hook of ["createWall", "updateWall", "deleteWall"]) Hooks.on(hook, () => { walls = null; });
   // Появилась или пропала вода — токенам есть или нечего плескать; летящие листья не трогаем.
   watchEffects(SURFACES, () => {
     surfaces = null;
