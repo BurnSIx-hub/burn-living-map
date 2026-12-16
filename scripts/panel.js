@@ -25,7 +25,7 @@ const keys = [];
 /** Карточки эффектов: ползунки мира по группам. Вырез — без ползунков. */
 const CARDS = [
   { id: "water", hint: "BLM.Effect.Hint", groups: { Surface: ["ripple", "foam", "caustic", "glint"], Fish: ["fish", "fishKind"], Current: ["current", "drift"] } },
-  { id: "waterfall", hint: "BLM.Effect.WaterfallHint", groups: { Streams: ["streaks", "spray", "flow"] } },
+  { id: "waterfall", hint: "BLM.Panel.WaterfallHint", groups: { Streams: ["streaks", "spray"] } },
   { id: "fountain", hint: "BLM.Effect.FountainHint", groups: { Jet: ["jet", "spill"] } },
   { id: "lava", hint: "BLM.Effect.Hint", groups: { Heat: ["glow", "sparks"] } },
   { id: "swamp", hint: "BLM.Effect.Hint", groups: { Water: ["murk", "bubbles"] } },
@@ -35,6 +35,13 @@ const CARDS = [
   { id: "rift", hint: "BLM.Effect.RiftHint", groups: { Rift: ["riftGlow", "riftCracks", "riftMotes", "riftColor"] } },
   { id: "cut", hint: "BLM.Effect.CutHint", groups: {} }
 ];
+
+/**
+ * Не в окне: направление водопада у каждой области своё (поведение области). Общая
+ * настройка осталась только для областей без своего направления, и ползунок здесь
+ * поворачивал бы их все разом.
+ */
+const HIDDEN = ["flow"];
 
 /** Переключатели этого компьютера — полоса внизу окна. */
 const SWITCHES = ["enabled", "ambience", "footsteps", "groundWeather", "objectShadows"];
@@ -105,7 +112,7 @@ export class WildCanvasPanel extends ApplicationV2 {
     const total = Object.values(counts).reduce((a, b) => a + b, 0);
 
     // Всё, что не разложено ни по карточкам, ни по полосе, — на вкладку «Сцена».
-    const placed = new Set([...SWITCHES, ...Object.values(SCENE).flat(), ...CARDS.flatMap((c) => Object.values(c.groups).flat())]);
+    const placed = new Set([...HIDDEN, ...SWITCHES, ...Object.values(SCENE).flat(), ...CARDS.flatMap((c) => Object.values(c.groups).flat())]);
     const rest = keys.filter((k) => !placed.has(k) && has(k));
     const sceneGroups = Object.entries(SCENE).map(([g, list]) => group(`BLM.Panel.Group.${g}`, list.filter(has), true, false)).join("")
       + (rest.length ? group("BLM.Panel.Group.Other", rest, true, false) : "");

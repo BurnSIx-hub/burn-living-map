@@ -55,6 +55,7 @@
   "BLM.Panel.Draw": "Dibujar región",
   "BLM.Panel.DrawNow": "Delimita una región para {effect}: arrastra para empezar, haz clic para añadir puntos y doble clic para terminar.",
   "BLM.Panel.DrawHint": "Delimita una zona del mapa para añadir un efecto.",
+  "BLM.Panel.WaterfallHint": "Delimita el agua que cae: al pie aparecen espuma y bruma. Cada cascada tiene su propia dirección: abre la región y edita su comportamiento «Cascada» con el lápiz.",
   "BLM.Panel.OnScene": "Regiones en la escena: {n}",
   "BLM.Panel.Group.Surface": "Superficie",
   "BLM.Panel.Group.Fish": "Peces",

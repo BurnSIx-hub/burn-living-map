@@ -55,6 +55,7 @@
   "BLM.Panel.Draw": "Draw region",
   "BLM.Panel.DrawNow": "Outline a region for {effect}: drag to start, click to add points, double-click to finish.",
   "BLM.Panel.DrawHint": "Outline a spot on the map to add an effect.",
+  "BLM.Panel.WaterfallHint": "Outline the falling water: foam and mist appear at the bottom. Each waterfall has its own stream direction: open the region, Behaviors tab, the pencil next to “Waterfall”.",
   "BLM.Panel.OnScene": "Regions on scene: {n}",
   "BLM.Panel.Group.Surface": "Surface",
   "BLM.Panel.Group.Fish": "Fish",
