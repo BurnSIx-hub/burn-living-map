@@ -118,7 +118,7 @@
   "BLM.Blaze.burn": "burning",
   "BLM.Blaze.blaze": "ablaze",
   "BLM.Blaze.Hint": "The tile burns along the shape of its image, with smoke above and light and crackling around it.",
-  "BLM.Effect.FireHint": "Outline a campfire: the flame appears in the middle of the region. With Wildfire at 1 the whole region burns.",
+  "BLM.Effect.FireHint": "Outline a campfire: the flame appears in the middle of the region. With Wildfire at 1 the whole region burns. A light source is placed along with the fire.",
   "BLM.Param.flame": "Flame",
   "BLM.Setting.flame": "Fire: flame",
   "BLM.Param.haze": "Air distortion",

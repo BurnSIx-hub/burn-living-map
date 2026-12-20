@@ -118,7 +118,7 @@
   "BLM.Blaze.burn": "ardiendo",
   "BLM.Blaze.blaze": "en llamas",
   "BLM.Blaze.Hint": "La loseta arde siguiendo la forma de su imagen, con humo encima y luz y crepitar alrededor.",
-  "BLM.Effect.FireHint": "Delimita una hoguera: la llama aparece en el centro de la región. Con Incendio a 1 arde la región entera.",
+  "BLM.Effect.FireHint": "Delimita una hoguera: la llama aparece en el centro de la región. Con Incendio a 1 arde la región entera. Junto con el fuego se coloca una fuente de luz.",
   "BLM.Param.flame": "Llama",
   "BLM.Setting.flame": "Fuego: llama",
   "BLM.Param.haze": "Distorsión del aire",

@@ -9,6 +9,7 @@ import { registerRing, openRing, closeRing } from "./ring.js";
 import { registerBurrows, drawBurrows, clearBurrows } from "./burrow.js";
 import { registerSteps, surfaceUnder } from "./steps.js";
 import { registerBlaze, rebuildBlaze, heatOf } from "./blaze.js";
+import { registerFirelight, resizeFirelights } from "./firelight.js";
 import { registerRoofs } from "./roofs.js";
 import { registerMachines, rebuildMachines } from "./machines.js";
 import { registerHover, rebuildHover } from "./hover.js";
@@ -96,6 +97,8 @@ Hooks.once("init", () => {
   registerBehaviors();
   // Пожар на тайле: пламя по его картинке, дым, свет и треск (см. blaze.js).
   registerBlaze();
+  // Область с огнём: вместе с ней ставится источник света (см. firelight.js).
+  registerFirelight();
   // Техника: вентиляторы крутятся, огоньки серверов мигают (см. machines.js).
   registerMachines();
   // Парение: дирижабль плывёт, покачивается, тень ползёт по земле (см. hover.js).
@@ -359,6 +362,7 @@ function refreshLooks() {
 function settled(key) {
   delete preview.world[key];
   refreshLooks();
+  if (key === "spread") resizeFirelights();
 }
 
 function makeZone(spec, cuts) {
