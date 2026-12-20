@@ -81,11 +81,12 @@ export function registerBehaviors() {
 /**
  * Эффекты области: `{ id, region, effect, f }`, где `f` — значения ползунков, звука
  * и громкости. Включённые поведения; у области без них — старая пометка.
+ * `id` — uuid поведения: у скопированной области id поведений те же, что у исходной.
  */
 export function effectsOf(region) {
   const list = [];
   for (const b of region?.behaviors ?? []) {
-    if (b.type === FX_TYPE && !b.disabled && b.system?.effect) list.push({ id: b.id, region, effect: b.system.effect, f: b.system });
+    if (b.type === FX_TYPE && !b.disabled && b.system?.effect) list.push({ id: b.uuid, region, effect: b.system.effect, f: b.system });
   }
   const f = region?.flags?.[MODULE_ID];
   if (!list.length && f?.effect) list.push({ id: region.id, region, effect: f.effect, f });
@@ -99,7 +100,7 @@ export const hasEffect = (region, names) => effectsOf(region).some((s) => names.
 export function placesOf(region) {
   const list = [];
   for (const b of region?.behaviors ?? []) {
-    if (b.type === PLACE_TYPE && !b.disabled && b.system?.place) list.push({ id: b.id, region, place: b.system.place, f: b.system });
+    if (b.type === PLACE_TYPE && !b.disabled && b.system?.place) list.push({ id: b.uuid, region, place: b.system.place, f: b.system });
   }
   const f = region?.flags?.[MODULE_ID];
   if (!list.length && f?.place) list.push({ id: `${region.id}.place`, region, place: f.place, f });
@@ -153,7 +154,7 @@ export async function migrateScene(scene) {
       data.push({ type: PLACE_TYPE, name: game.i18n.localize(`BLM.Place.${f.place}`), system: { place: f.place, volume: Number(f.volume ?? 1) } });
     }
     try {
-      if (data.length) await region.createEmbeddedDocuments("RegionBehavior", data);
+      if (data.length) await region.createEmbeddedDocuments("RegionBehavior", data, { blmMigrated: true });
       const unset = {};
       // У разлома пометки остаются его — уходит только звук места.
       for (const key of f.effect === RIFT ? ["place"] : MOVED) if (key in f) unset[key] = _del;

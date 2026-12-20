@@ -48,11 +48,11 @@ const ABOVE_TOKENS = 800;
 /** Сразу над тайлами (500), ниже токенов (700): фонтан нарисован тайлом. */
 const FOUNTAIN_LAYER = 510;
 
-/** Ключ — id поведения. @type {Map<string, {spec: object, region: Region, mesh: PIXI.Mesh, mask: PIXI.RenderTexture, cut: PIXI.RenderTexture, clock: number}>} */
+/** Ключ — uuid поведения. @type {Map<string, {spec: object, region: Region, mesh: PIXI.Mesh, mask: PIXI.RenderTexture, cut: PIXI.RenderTexture, clock: number}>} */
 const zones = new Map();
 let ticking = false;
 
-/** Значения ползунков до сохранения: `world` — окно настроек, `regions` — окна поведений (по id). */
+/** Значения ползунков до сохранения: `world` — окно настроек, `regions` — окна поведений (по uuid). */
 const preview = { world: {}, regions: {} };
 
 /* ------------------------------ Настройки ------------------------------ */
@@ -678,12 +678,12 @@ Hooks.on("renderRegionBehaviorConfig", (app, element) => {
   select.addEventListener("change", show);
   show();
   soundField(app, root, select);
-  live(root, (preview.regions[app.document.id] ??= {}));
+  live(root, (preview.regions[app.document.uuid] ??= {}));
 });
 
 Hooks.on("closeRegionBehaviorConfig", (app) => {
   if (app.document?.type !== FX_TYPE) return;
-  delete preview.regions[app.document.id];
+  delete preview.regions[app.document.uuid];
   refreshLooks();
 });
 

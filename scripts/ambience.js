@@ -151,7 +151,7 @@ const zones = new Map();     // "эффект:вариант" → { mix, regions
 const indoors = new Map();   // ключ звука → { mix, regions }
 /** За сколько клеток за краем области «внутри» сменяется звуком сцены. */
 const DOORSTEP = 0.5;
-/** Громкость, ещё не сохранённая в открытом окне поведения: id поведения → громкость. */
+/** Громкость, ещё не сохранённая в открытом окне поведения: uuid поведения → громкость. */
 const preview = new Map();
 
 /** Громкость звука: открытое окно, поле `volume` поведения, иначе 1. У горящего тайла — 1. */
@@ -419,7 +419,7 @@ export function soundField(app, root, effectSelect) {
   effectSelect.addEventListener("change", draw);
   row.addEventListener("change", draw);
   draw();
-  hearVolume(root, app.document.id);
+  hearVolume(root, app.document.uuid);
 }
 
 // Окно поведения «Звук внутри»: громкость слышна сразу.
@@ -428,12 +428,12 @@ Hooks.on("renderRegionBehaviorConfig", (app, element) => {
   const root = element instanceof HTMLElement ? element : element[0];
   if (!root || root.dataset.blmHear) return;
   root.dataset.blmHear = "1";
-  hearVolume(root, app.document.id);
+  hearVolume(root, app.document.uuid);
 });
 
 // Окно поведения закрыто: несохранённая громкость забыта.
 Hooks.on("closeRegionBehaviorConfig", (app) => {
-  if (preview.delete(app.document?.id)) relisten();
+  if (preview.delete(app.document?.uuid)) relisten();
 });
 
 // Панель звуков у Мастера: разовые звуки для всех.
