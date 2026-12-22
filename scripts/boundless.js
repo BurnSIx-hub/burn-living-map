@@ -5,7 +5,8 @@
 // пометки `flags.burn-living-map`).
 //   тайлы: ветер (кроны, кусты, бельё, ветроуказатели, гамаки), листья и светлячки, парение,
 //     «на воде», краны и вагонетки, техника, тени от солнца, колонки;
-//   дома (меш крыши): дым из труб и вода из сливов под дождём.
+//   дома (меш крыши) и крыши-тайлы: дым из труб и вода из сливов под дождём. Крыши нижних домов
+//     Boundless с верхнего этажа прячет, поэтому там Картограф кладёт их тайлами этого этажа.
 // Вода, болото и звуки мест — обычные области сцены, их оживляет main.js как всегда. Живые
 // огни и отражение картинок Boundless ведёт сам, туда не вмешиваемся.
 //
@@ -35,7 +36,7 @@ const RESYNC = 30;
 const own = (doc) => doc.flags?.[MODULE_ID] ?? {};
 const list = (v) => Array.isArray(v) && v.length > 0;
 
-/** Кто что оживляет: `on` — тайлы или дома, `wants` — по документу под видом тайла. */
+/** Кто что оживляет: `on` — тайлы или и тайлы, и дома (`roof`), `wants` — по документу под видом тайла. */
 const KINDS = [
   { on: "tile", wants: (d) => Number(own(d).wind) > 0 || !!own(d).sock || list(own(d).swing), add: addWind, drop: dropWind, keys: windKeys },
   { on: "tile", wants: (d) => !!own(d).particles, add: addParticles, drop: dropParticles, keys: particleKeys },
@@ -45,8 +46,8 @@ const KINDS = [
   { on: "tile", wants: (d) => !!machineOf(d), add: addMachine, drop: dropMachine, keys: machineKeys },
   { on: "tile", wants: (d) => shadowOf(d), add: addShadow, drop: dropShadow, keys: shadowKeys },
   { on: "tile", wants: (d) => !!stateOf(d), add: addSpeaker, drop: dropSpeaker, keys: speakerKeys },
-  { on: "house", wants: (d) => list(own(d).chimneys), add: (t) => addSmoke(t.id, t, own(t.document).chimneys), drop: dropSmoke, keys: smokeKeys },
-  { on: "house", wants: (d) => list(own(d).scuppers), add: addScuppers, drop: dropScuppers, keys: scupperKeys }
+  { on: "roof", wants: (d) => list(own(d).chimneys), add: (t) => addSmoke(t.id, t, own(t.document).chimneys), drop: dropSmoke, keys: smokeKeys },
+  { on: "roof", wants: (d) => list(own(d).scuppers), add: addScuppers, drop: dropScuppers, keys: scupperKeys }
 ];
 for (const k of KINDS) k.mesh = new Map();
 
@@ -92,7 +93,10 @@ function recentre({ mesh, tSpec: s = {} }) {
   mesh.position.set(x, y);
 }
 
-function asTile(key, vt) {
+/** Крыша открыта — у фишки, под мышью, по Alt: решает Boundless. */
+const openedBy = (B, mesh) => () => !!B._isRoofRevealed?.(mesh, canvas.masks?.occlusion?.occludedSurfaces);
+
+function asTile(key, vt, B) {
   const s = vt.tSpec ?? {}, mesh = vt.mesh;
   const w = Number(s.w) || 0, h = Number(s.h) || 0;
   const { x, y } = centreOf(s, w, h);
@@ -100,6 +104,7 @@ function asTile(key, vt) {
   return {
     id: `${PREFIX}t:${key}`, mesh, boundless: true, owns,
     get visible() { return owns(); },
+    open: openedBy(B, mesh),
     document: {
       x, y, width: w, height: h, rotation: Number(s.rot) || 0,
       elevation: Number.isFinite(s.elevation) ? s.elevation : mesh.elevation,
@@ -115,23 +120,22 @@ function asHouse(key, ov, B) {
   return {
     id: `${PREFIX}o:${key}`, mesh, boundless: true, owns,
     get visible() { return owns(); },
-    // Крыша открыта — у фишки, под мышью, по Alt: решает Boundless.
-    open: () => !!B._isRoofRevealed?.(mesh, canvas.masks?.occlusion?.occludedSurfaces),
+    open: openedBy(B, mesh),
     document: { x: s.cx, y: s.cy, width: s.w, height: s.h, rotation: Number(s.rot) || 0, flags: s.flags ?? {} }
   };
 }
 
 function classify(tile, on) {
-  return { tile, kinds: KINDS.filter((k) => k.on === on && k.wants(tile.document)) };
+  return { tile, kinds: KINDS.filter((k) => (k.on === on || k.on === "roof") && k.wants(tile.document)) };
 }
 
 /** Тайл Boundless → разбор (или null, если оживлять нечего). */
-function tileInfo(key, vt) {
+function tileInfo(key, vt, B) {
   if (!vt?.mesh || vt.mesh.destroyed) return null;
   let info = known.get(vt);
   if (!info) {
     recentre(vt);
-    known.set(vt, (info = classify(asTile(key, vt), "tile")));
+    known.set(vt, (info = classify(asTile(key, vt, B), "tile")));
   }
   return info.kinds.length ? info : null;
 }
@@ -194,7 +198,7 @@ function subscribe(B) {
   if (subscribed === B) return;
   subscribed = B;
   B.on("virtualTileMount", ({ key, vt } = {}) => {
-    take(tileInfo(key, vt));
+    take(tileInfo(key, vt, B));
     if (vt?.tSpec?.restrictsWeather) for (const then of roofWatchers) then();
   });
   B.on("virtualTileRetire", ({ key } = {}) => letGo(`${PREFIX}t:${key}`));
@@ -209,7 +213,7 @@ function subscribe(B) {
 
 /** Что уже стояло до подписки (модуль включили посреди игры) — один раз. */
 function seed(B) {
-  for (const [key, vt] of B.activeVirtualTiles ?? []) take(tileInfo(key, vt));
+  for (const [key, vt] of B.activeVirtualTiles ?? []) take(tileInfo(key, vt, B));
   for (const [key, ov] of B.activeOverlays ?? []) take(houseInfo(key, ov, B));
 }
 
