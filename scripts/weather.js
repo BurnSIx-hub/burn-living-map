@@ -6,12 +6,14 @@
 //     ложатся по одному ветру сцены, в метель их больше;
 //   дождь (`rain`, `rainStorm`) — пол мокнет: слабые отражения неба в лужах,
 //     круги от капель и мелкие брызги.
-// Под крышами (тайлы, что не пускают погоду) и в воде, лаве и болоте ничего нет.
+// Под крышами (тайлы, что не пускают погоду, и крыши Boundless), под потолком этажа и в воде,
+// лаве и болоте ничего нет.
 // Рисует каждый игрок у себя; на полу, под токенами; свет Foundry ложится сверху.
 
 import { VERT } from "./shaders.js";
 import { surfaceAt } from "./particles.js";
 import { floorPicture, isUpper } from "./tiles.js";
+import { boundlessRoofs, onBoundlessRoof } from "./boundless.js";
 import { CUT, hasEffect, watchEffects } from "./fx.js";
 import { opt, weatherPower } from "./settings.js";
 
@@ -91,10 +93,41 @@ function roofs() {
   return (canvas.tiles?.placeables ?? []).filter((t) => t.document.restrictions?.weather && !t.document.hidden && (t.document.elevation ?? 0) >= floor && t.mesh && !t.mesh.destroyed);
 }
 
-function underRoof(x, y, list) {
-  return list.some((t) => {
+/** Крыши домов Boundless: у него они не тайлы, а свои меши. */
+function meshRoofs() {
+  const floor = floorHere();
+  return boundlessRoofs().filter((m) => m.restrictsWeather && (m.elevation ?? 0) >= floor);
+}
+
+const SURFACE = "defineSurface";
+const isCeiling = (b) => b.type === SURFACE && !b.disabled;
+
+/**
+ * Потолки: поверхности (области Foundry), что лежат выше пола этого этажа. В сценах Boundless
+ * не смотрим: там Картограф растягивает потолок комнаты на всю карту, и улица вышла бы сухой.
+ */
+function ceilings() {
+  if (canvas.scene.flags?.boundless?.enabled) return [];
+  const floor = floorHere(), level = canvas.level?.id;
+  const above = (region, side) => {
+    const z = region.elevation?.[side];
+    return Number.isFinite(z) && z > floor;
+  };
+  return canvas.scene.regions.filter((region) => (!level || region.includedInLevel(level)) && region.behaviors.some((b) => {
+    if (!isCeiling(b)) return false;
+    const side = b.system.placement;
+    return side === "both" ? above(region, "bottom") || above(region, "top") : above(region, side);
+  }));
+}
+
+/** Всё, что держит погоду над этим этажом. */
+const covers = () => ({ tiles: roofs(), meshes: meshRoofs(), regions: ceilings() });
+
+function covered(x, y, { tiles, meshes, regions }) {
+  const p = { x, y };
+  return regions.some((r) => r.polygonTree?.testPoint(p)) || meshes.some((m) => m.containsCanvasPoint(p)) || tiles.some((t) => {
     try {
-      return t.mesh.containsCanvasPoint({ x, y });
+      return t.mesh.containsCanvasPoint(p);
     } catch {
       return t.bounds?.contains(x, y) ?? false;
     }
@@ -353,14 +386,14 @@ function pickTexture(power) {
   return own[Math.floor(Math.random() * own.length)];
 }
 
-function spawnDrift(view, grid, list, power) {
+function spawnDrift(view, grid, cover, power) {
   const r = canvas.dimensions.sceneRect;
   const upper = upperFloor();
   for (let tries = 0; tries < 6; tries++) {
     const x = view.l + Math.random() * (view.r - view.l);
     const y = view.t + Math.random() * (view.b - view.t);
     if (!r.contains(x, y)) continue;
-    if (surfaceAt(x, y) || underRoof(x, y, list)) continue;
+    if (surfaceAt(x, y) || covered(x, y, cover)) continue;
     if (upper && !upper.containsCanvasPoint({ x, y }, 0.5)) continue;
     const { kind, tex } = pickTexture(power);
     const s = new PIXI.Sprite(tex);
@@ -388,8 +421,8 @@ function stepDrifts(dt, power) {
   const want = DRIFT_RATE * power * weatherPower() * opt("strength") * (cells / 100) * dt;
   // Дробная часть — с вероятностью: на маленьком экране сугроб раз в несколько секунд.
   let n = Math.floor(want) + (Math.random() < want % 1 ? 1 : 0);
-  const list = n ? roofs() : [];
-  while (n-- > 0 && heaps.length < DRIFT_CAP) spawnDrift(view, grid, list, power);
+  const cover = n ? covers() : null;
+  while (n-- > 0 && heaps.length < DRIFT_CAP) spawnDrift(view, grid, cover, power);
   for (let k = heaps.length - 1; k >= 0; k--) {
     const h = heaps[k];
     h.age += dt;
@@ -526,7 +559,7 @@ function fill(root, regions, color) {
   g.endFill();
 }
 
-/** Белое — куда падает дождь; крыши и вода, лава, болото этого этажа — чёрные. */
+/** Белое — куда падает дождь; крыши, потолки и вода, лава, болото этого этажа — чёрные. */
 function dryMask(r) {
   const s = MASK_SCALE;
   const w = Math.max(4, Math.ceil(r.width * s)), h = Math.max(4, Math.ceil(r.height * s));
@@ -557,7 +590,8 @@ function dryMask(r) {
   // Место, размер и поворот — из документа тайла, не из меша: в хуке
   // `updateScene` (Мастер включил дождь) меш стоит ещё в своих координатах
   // (середина — в половине размера), и лужи выходили в домах.
-  for (const t of roofs()) {
+  const cover = covers();
+  for (const t of cover.tiles) {
     const m = t.mesh;
     if (!m.texture?.valid) continue;
     const d = t.document;
@@ -571,6 +605,16 @@ function dryMask(r) {
     sp.angle = d.rotation ?? 0;
     sp.tint = 0x000000;
   }
+  for (const m of cover.meshes) {
+    if (!m.texture?.valid) continue;
+    const sp = root.addChild(new PIXI.Sprite(m.texture));
+    sp.anchor.copyFrom(m.anchor);
+    sp.position.copyFrom(m.position);
+    sp.scale.copyFrom(m.scale);
+    sp.rotation = m.rotation;
+    sp.tint = 0x000000;
+  }
+  fill(root, cover.regions, 0x000000);
   canvas.app.renderer.render(root, { renderTexture: rt, clear: true });
   root.destroy({ children: true });
   return rt;
@@ -611,6 +655,13 @@ export function registerWeather() {
     if (canvas.ready && tile.document?.parent === canvas.scene && tile.document.restrictions?.weather) again();
   });
   watchEffects([...DRY, CUT], again);
+  onBoundlessRoof(again);
+  for (const hook of ["createRegion", "updateRegion", "deleteRegion"]) {
+    Hooks.on(hook, (region) => { if (region.parent === canvas.scene && region.behaviors.some((b) => b.type === SURFACE)) again(); });
+  }
+  for (const hook of ["createRegionBehavior", "updateRegionBehavior", "deleteRegionBehavior"]) {
+    Hooks.on(hook, (b) => { if (b.type === SURFACE && b.parent?.parent === canvas.scene) again(); });
+  }
 }
 
 /** Видеокарта сбросилась: запечённые картинки сугробов пусты, рисовать заново. */

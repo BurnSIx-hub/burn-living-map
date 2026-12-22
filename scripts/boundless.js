@@ -68,12 +68,34 @@ function owner(mesh) {
 
 /* ------------------------------ Тайлы и дома ------------------------------ */
 
+/** Середина картинки по записи. Без якоря x, y — левый верх, с якорем — место якоря. */
+function centreOf(s, w, h) {
+  const off = (a, size, scale) => (a == null ? 0 : (0.5 - a) * size * (Number(scale) || 1));
+  const u = off(s.anchorX, w, s.scaleX), v = off(s.anchorY, h, s.scaleY);
+  const r = Math.toRadians(Number(s.rot) || 0);
+  return {
+    x: s.x + (s.anchorX == null ? w / 2 : 0) + u * Math.cos(r) - v * Math.sin(r),
+    y: s.y + (s.anchorY == null ? h / 2 : 0) + u * Math.sin(r) + v * Math.cos(r)
+  };
+}
+
+/**
+ * Boundless снимает тайл, когда за экраном круг вокруг его якоря, а вагонетка уезжает далеко.
+ * Поэтому Картограф ставит её якорь у середины пути, за картинкой: круг накрывает весь путь.
+ * Стоящий меш возвращаем на якорь посередине — вокруг него вагонетка и ездит.
+ */
+function recentre({ mesh, tSpec: s = {} }) {
+  const outside = (a) => a != null && (a < 0 || a > 1);
+  if (!outside(s.anchorX) && !outside(s.anchorY)) return;
+  const { x, y } = centreOf(s, Number(s.w) || 0, Number(s.h) || 0);
+  mesh.anchor.set(0.5, 0.5);
+  mesh.position.set(x, y);
+}
+
 function asTile(key, vt) {
   const s = vt.tSpec ?? {}, mesh = vt.mesh;
   const w = Number(s.w) || 0, h = Number(s.h) || 0;
-  // Без якоря Boundless ставит меш серединой записи (x, y — левый верх).
-  const x = s.anchorX === undefined ? s.x + w / 2 : s.x + (0.5 - s.anchorX) * w;
-  const y = s.anchorY === undefined ? s.y + h / 2 : s.y + (0.5 - s.anchorY) * h;
+  const { x, y } = centreOf(s, w, h);
   const owns = owner(mesh);
   return {
     id: `${PREFIX}t:${key}`, mesh, boundless: true, owns,
@@ -107,7 +129,10 @@ function classify(tile, on) {
 function tileInfo(key, vt) {
   if (!vt?.mesh || vt.mesh.destroyed) return null;
   let info = known.get(vt);
-  if (!info) known.set(vt, (info = classify(asTile(key, vt), "tile")));
+  if (!info) {
+    recentre(vt);
+    known.set(vt, (info = classify(asTile(key, vt), "tile")));
+  }
   return info.kinds.length ? info : null;
 }
 
@@ -170,7 +195,10 @@ function subscribe(B) {
   subscribed = B;
   B.on("virtualTileMount", ({ key, vt } = {}) => take(tileInfo(key, vt)));
   B.on("virtualTileRetire", ({ key } = {}) => letGo(`${PREFIX}t:${key}`));
-  B.on("overlayMount", ({ key, ov } = {}) => take(houseInfo(key, ov, B)));
+  B.on("overlayMount", ({ key, ov } = {}) => {
+    take(houseInfo(key, ov, B));
+    if (ov?.roofMesh) for (const then of roofWatchers) then();
+  });
   B.on("overlayRetire", ({ key } = {}) => letGo(`${PREFIX}o:${key}`));
   B.on("mount", () => start());
   B.on("unmount", () => stop());
@@ -180,6 +208,18 @@ function subscribe(B) {
 function seed(B) {
   for (const [key, vt] of B.activeVirtualTiles ?? []) take(tileInfo(key, vt));
   for (const [key, ov] of B.activeOverlays ?? []) take(houseInfo(key, ov, B));
+}
+
+/* ------------------------------ Крыши для погоды ------------------------------ */
+
+const roofWatchers = [];
+/** Boundless поставил крышу: сухое место под ней пора отметить. */
+export const onBoundlessRoof = (then) => { roofWatchers.push(then); };
+
+/** Меши крыш, что стоят сейчас; без Boundless — пусто. */
+export function boundlessRoofs() {
+  const all = boundless()?.activeOverlays?.values() ?? [];
+  return [...all].map((ov) => ov.roofMesh).filter((m) => m && !m.destroyed);
 }
 
 /* ------------------------------ Кадр ------------------------------ */
