@@ -42,6 +42,8 @@ const loc = (k) => game.i18n.localize(`BLM.${k}`);
 
 /** Маска области — в восьмую долю масштаба: тени и пене подробности ни к чему. */
 const MASK_SCALE = 0.125;
+/** Сторона маски области, не больше: столько тянет любая видеокарта. */
+const TARGET_MAX = 8192;
 /** Вырез чёткий, поэтому подробнее маски. */
 const CUT_SCALE = 0.25;
 /** Дым тянется за область на столько клеток (у широкого огня дальше) и идёт поверх токенов. */
@@ -520,8 +522,7 @@ function darkness() {
 
 /** Силуэт области в низком разрешении, размытый: 1 внутри, 0 снаружи. */
 function drawMask(tri, b, grid, soft = 0.35) {
-  const s = MASK_SCALE;
-  const { rt, w, h } = target(b, s);
+  const { rt, w, h, s } = target(b, MASK_SCALE);
   const g = new PIXI.Container();
   // Зеркала — только снаружи сцены: у области, что заходит за край, они ложились внутрь.
   const flips = beyondEdges(tri);
@@ -577,17 +578,19 @@ function beyondEdges(tri) {
 /** Вырезы в рамке области; без них — пустая маска. */
 function drawCut(cuts, b) {
   if (!cuts.length) return PIXI.Texture.EMPTY;
-  const { rt } = target(b, CUT_SCALE);
-  const g = silhouette(cuts.map((c) => c.triangulation).filter((t) => t?.indices?.length), b, CUT_SCALE);
+  const { rt, s } = target(b, CUT_SCALE);
+  const g = silhouette(cuts.map((c) => c.triangulation).filter((t) => t?.indices?.length), b, s);
   canvas.app.renderer.render(g, { renderTexture: rt, clear: true });
   g.destroy();
   return rt;
 }
 
-function target(b, s) {
+/** Текстура под область; у огромной (река через мир Boundless) масштаб мельче, иначе видеокарта её не создаст. */
+function target(b, scale) {
+  const s = Math.min(scale, TARGET_MAX / Math.max(b.width, b.height));
   const w = Math.max(4, Math.ceil(b.width * s));
   const h = Math.max(4, Math.ceil(b.height * s));
-  return { rt: PIXI.RenderTexture.create({ width: w, height: h, scaleMode: PIXI.SCALE_MODES.LINEAR }), w, h };
+  return { rt: PIXI.RenderTexture.create({ width: w, height: h, scaleMode: PIXI.SCALE_MODES.LINEAR }), w, h, s };
 }
 
 function silhouette(tris, b, s) {

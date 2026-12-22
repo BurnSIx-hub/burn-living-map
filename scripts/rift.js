@@ -68,7 +68,8 @@ Hooks.on("updateRegion", (region, changes) => {
   const flags = changes.flags?.[MODULE_ID] ?? {};
   if (flags.closing === true) motion.set(region.id, { from: clock(), opening: false });
   // Закрыли только разлом, область осталась; или закрытие отменили — щель снова раскрывается.
-  else if (("closing" in flags || "-=closing" in flags) && !own(region).closing) {
+  // Отмена снимает и все пометки разом, без слова о `closing`: тогда видно по щели, что сходилась.
+  else if (("closing" in flags || "-=closing" in flags || motion.get(region.id)?.opening === false) && !own(region).closing) {
     if (!isRift(region)) motion.delete(region.id);
     else { open(region); lightLater(region); }
   }

@@ -36,6 +36,8 @@ let tex = null;
 let ticking = false;
 let gen = 0;
 let wet = 0;
+/** Когда счёт воды остановился (сливов на экране нет) и лил ли тогда дождь. */
+let idle = 0, pouring = false;
 /** Сцена прошлой сборки: смена погоды перерисовывает холст той же сцены — вода не сбрасывается. */
 let lastScene = null;
 
@@ -123,8 +125,19 @@ function drop(id) {
 
 function clearScuppers() {
   for (const id of [...roofs.keys()]) drop(id);
-  if (ticking) canvas.app?.ticker.remove(tick);
+  if (ticking) {
+    canvas.app?.ticker.remove(tick);
+    settle();
+  }
   ticking = false;
+}
+
+/** Пока сливов на экране не было, вода стекала и без них: дома Boundless приходят и уходят. */
+function settle() {
+  const now = performance.now();
+  if (!ticking && !pouring) wet = Math.max(0, wet - (now - idle) / 1000 / FALL);
+  idle = now;
+  pouring = rainLevel() > 0;
 }
 
 /** @param {boolean} [fresh] сцена только открылась: если уже льёт — вода сразу есть,
@@ -132,12 +145,13 @@ function clearScuppers() {
 export async function rebuildScuppers(fresh = false) {
   const my = ++gen;
   clearScuppers();
+  settle();
   if (!canvas.ready || !canvas.primary || !canvas.tiles || !on()) return;
   const level = rainLevel();
   const list = canvas.tiles.placeables.filter((t) => scuppersOf(t.document) && t.mesh && !t.mesh.destroyed);
   if (fresh) wet = level ? 1 : 0;
-  // Сухо — воды нет. Льёт, а тайлов нет — вода остаётся: дома Boundless придут позже.
-  if (!list.length || (!level && wet <= 0)) { if (!level) wet = 0; return; }
+  // Тайлов нет, а вода остаётся: дома Boundless придут позже.
+  if (!list.length || (!level && wet <= 0)) return;
   await textures();
   if (my !== gen || !canvas.ready) return;
   for (const tile of list) place(tile);
@@ -161,6 +175,7 @@ function place(tile) {
  */
 export function addScuppers(tile) {
   if (roofs.has(tile.id) || !scuppersOf(tile.document) || !tile.mesh || !canvas.ready || !canvas.primary || !on()) return;
+  if (!ticking) settle();
   if (!rainLevel() && wet <= 0) return;
   if (!tex) return void textures();
   place(tile);

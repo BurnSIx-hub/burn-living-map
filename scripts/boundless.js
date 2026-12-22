@@ -193,7 +193,10 @@ function letGo(id) {
 function subscribe(B) {
   if (subscribed === B) return;
   subscribed = B;
-  B.on("virtualTileMount", ({ key, vt } = {}) => take(tileInfo(key, vt)));
+  B.on("virtualTileMount", ({ key, vt } = {}) => {
+    take(tileInfo(key, vt));
+    if (vt?.tSpec?.restrictsWeather) for (const then of roofWatchers) then();
+  });
   B.on("virtualTileRetire", ({ key } = {}) => letGo(`${PREFIX}t:${key}`));
   B.on("overlayMount", ({ key, ov } = {}) => {
     take(houseInfo(key, ov, B));
@@ -213,14 +216,20 @@ function seed(B) {
 /* ------------------------------ Крыши для погоды ------------------------------ */
 
 const roofWatchers = [];
-/** Boundless поставил крышу: сухое место под ней пора отметить. */
+/** Boundless поставил крышу или навес: сухое место под ней пора отметить. */
 export const onBoundlessRoof = (then) => { roofWatchers.push(then); };
 
-/** Меши крыш, что стоят сейчас; без Boundless — пусто. */
+/** Меши крыш и навесов, что стоят сейчас; без Boundless — пусто. */
 export function boundlessRoofs() {
-  const all = boundless()?.activeOverlays?.values() ?? [];
-  return [...all].map((ov) => ov.roofMesh).filter((m) => m && !m.destroyed);
+  const B = boundless();
+  const houses = [...(B?.activeOverlays?.values() ?? [])].map((ov) => ov.roofMesh);
+  const tiles = [...(B?.activeVirtualTiles?.values() ?? [])].filter((vt) => vt.tSpec?.restrictsWeather).map((vt) => vt.mesh);
+  return [...houses, ...tiles].filter((m) => m && !m.destroyed);
 }
+
+/** Карта отдалена: крыши этого этажа Boundless снял, они нарисованы в самой карте. */
+export const boundlessRoofsBaked = () =>
+  !!boundless()?.visibleLevelLayers?.some((l) => l.level?.isView && l.hasPyramid && l._roofsMountedMode === false);
 
 /* ------------------------------ Кадр ------------------------------ */
 

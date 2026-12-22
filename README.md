@@ -93,7 +93,7 @@ Snow and rain fall on their own (Foundry scene weather); the module adds what th
 - **snow, blizzard** — snow drifts up here and there: a small drift, a round mound, a long streak along the wind, a crescent, a handful of clumps or a dusting; it grows, holds for a few seconds and melts. Streaks and crescents follow the scene's single wind; a blizzard brings more and bigger streaks;
 - **rain, downpour** — the floor gets wet: puddles faintly reflect the sky, raindrops make rings, small splashes on the wet ground.
 
-Nothing appears under roofs (tiles that block weather), in water, lava or swamp. Turn it off for yourself with the client setting "Weather on the ground".
+Nothing appears under roofs (tiles that block weather), under a ceiling (a region with a "Define Surface" behavior above the floor), in water, lava or swamp. Turn it off for yourself with the client setting "Weather on the ground".
 
 ## Roofs
 
@@ -184,7 +184,7 @@ Scene window, "Ambience" tab: strength (0 is off) and density. Soft cloud shadow
 
 **Sound inside** — any region can get a "Sound inside (Wild Canvas)" behavior (tavern, house…): while a token is in it, that sound plays and the scene sound fades; at the threshold they cross over within half a square. Kartograf outlines the rooms of houses and taverns this way and sets the seasonal forest as the scene sound.
 
-**Area sound** — lava, water and swamp are heard over the region and within two squares of its edge, a campfire within five; closer is louder. Tokens listen, as with Foundry ambient sounds (for the GM, the selected ones). The recording is chosen in the region window, along with "Silent". "Volume" next to it (0–2, 1 is as recorded) sets how loud this region is — the sound inside it too; it is heard at once while the slider moves, before saving.
+**Area sound** — lava, water and swamp are heard over the region and within two squares of its edge, a fountain within three, a waterfall within four, a campfire within five; closer is louder. Not heard from another floor. Tokens listen, as with Foundry ambient sounds (for the GM, the selected ones). The recording is chosen in the region window, along with "Silent". "Volume" next to it (0–2, 1 is as recorded) sets how loud this region is — the sound inside it too; it is heard at once while the slider moves, before saving.
 
 **Bells** — a button in the GM's sound panel: they ring for everyone.
 

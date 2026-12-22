@@ -13,8 +13,8 @@
 import { VERT } from "./shaders.js";
 import { surfaceAt } from "./particles.js";
 import { floorPicture, isUpper } from "./tiles.js";
-import { boundlessRoofs, onBoundlessRoof } from "./boundless.js";
-import { CUT, hasEffect, watchEffects } from "./fx.js";
+import { boundlessRoofs, boundlessRoofsBaked, onBoundlessRoof } from "./boundless.js";
+import { CUT, hasEffect, onReveal, watchEffects } from "./fx.js";
 import { opt, weatherPower } from "./settings.js";
 
 const MODULE_ID = "burn-living-map";
@@ -24,6 +24,8 @@ const RAIN = { rain: 1, rainStorm: 1.8 };
 const GROUND = 640;
 /** Маска «куда падает» — в восьмую долю масштаба. */
 const MASK_SCALE = 0.125;
+/** …но не больше стольких точек по стороне: в мире на 1000 клеток восьмая доля — это гигабайт. */
+const MASK_MAX = 4096;
 /** Сугробов на экране одновременно, не больше. */
 const DRIFT_CAP = 45;
 /** Сколько сугробов в секунду на 100 клеток видимой сцены при обычном снеге. */
@@ -93,38 +95,50 @@ function roofs() {
   return (canvas.tiles?.placeables ?? []).filter((t) => t.document.restrictions?.weather && !t.document.hidden && (t.document.elevation ?? 0) >= floor && t.mesh && !t.mesh.destroyed);
 }
 
-/** Крыши домов Boundless: у него они не тайлы, а свои меши. */
+/** Крыши домов и навесы Boundless: у него они не тайлы, а свои меши. */
 function meshRoofs() {
   const floor = floorHere();
   return boundlessRoofs().filter((m) => m.restrictsWeather && (m.elevation ?? 0) >= floor);
 }
 
 const SURFACE = "defineSurface";
-const isCeiling = (b) => b.type === SURFACE && !b.disabled;
+const inBoundless = () => !!canvas.scene.flags?.boundless?.enabled;
 
 /**
- * Потолки: поверхности (области Foundry), что лежат выше пола этого этажа. В сценах Boundless
- * не смотрим: там Картограф растягивает потолок комнаты на всю карту, и улица вышла бы сухой.
+ * Поверхности (области Foundry) этого этажа на подходящей высоте. В сценах Boundless — только
+ * с пометкой Картографа `exact`: раньше он растягивал пол и потолок комнаты на всю карту.
+ * Скрытая область — не поверхность и для ядра; иначе сухое пятно выдало бы её игрокам.
  */
-function ceilings() {
-  if (canvas.scene.flags?.boundless?.enabled) return [];
-  const floor = floorHere(), level = canvas.level?.id;
-  const above = (region, side) => {
-    const z = region.elevation?.[side];
-    return Number.isFinite(z) && z > floor;
-  };
-  return canvas.scene.regions.filter((region) => (!level || region.includedInLevel(level)) && region.behaviors.some((b) => {
-    if (!isCeiling(b)) return false;
+function surfacesWhere(fits) {
+  const marked = inBoundless(), level = canvas.level?.id;
+  const at = (region, side) => fits(region.elevation?.[side] ?? NaN);
+  const lies = (region) => region.behaviors.some((b) => {
+    if (b.type !== SURFACE || b.disabled) return false;
     const side = b.system.placement;
-    return side === "both" ? above(region, "bottom") || above(region, "top") : above(region, side);
-  }));
+    return side === "both" ? at(region, "bottom") || at(region, "top") : at(region, side);
+  });
+  return canvas.scene.regions.filter((region) => region.active && (!marked || region.flags?.["burn-kartograf"]?.exact === true)
+    && (!level || region.includedInLevel(level)) && lies(region));
 }
 
-/** Всё, что держит погоду над этим этажом. */
-const covers = () => ({ tiles: roofs(), meshes: meshRoofs(), regions: ceilings() });
+/** Потолки: поверхности выше пола этого этажа. */
+function ceilings() {
+  const floor = floorHere();
+  return surfacesWhere((z) => Number.isFinite(z) && z > floor);
+}
 
-function covered(x, y, { tiles, meshes, regions }) {
+/** Пол этажа в Boundless: картинки, как у этажа Foundry, нет — где он есть, говорит область. */
+function boundlessFloors() {
+  const floor = floorHere();
+  return inBoundless() ? surfacesWhere((z) => z === floor) : [];
+}
+
+/** Всё, что держит погоду над этим этажом, и его пол (пусто — пол везде). */
+const covers = () => ({ tiles: roofs(), meshes: meshRoofs(), regions: ceilings(), floors: boundlessFloors() });
+
+function covered(x, y, { tiles, meshes, regions, floors }) {
   const p = { x, y };
+  if (floors.length && !floors.some((r) => r.polygonTree?.testPoint(p))) return true;
   return regions.some((r) => r.polygonTree?.testPoint(p)) || meshes.some((m) => m.containsCanvasPoint(p)) || tiles.some((t) => {
     try {
       return t.mesh.containsCanvasPoint(p);
@@ -521,7 +535,7 @@ void main() {
 
 function wetFloor(heavy) {
   const r = canvas.dimensions.sceneRect;
-  const mask = dryMask(r);
+  const mask = paintMask(blankMask(r), r);
   const verts = new Float32Array([r.left, r.top, r.right, r.top, r.right, r.bottom, r.left, r.bottom]);
   const geometry = new PIXI.Geometry().addAttribute("aVertexPosition", verts, 2).addIndex(new Uint16Array([0, 1, 2, 0, 2, 3]));
   const shader = PIXI.Shader.from(VERT, WET_FRAG, {
@@ -559,15 +573,20 @@ function fill(root, regions, color) {
   g.endFill();
 }
 
+/** Пустая маска на всю сцену. */
+function blankMask(r) {
+  const s = Math.min(MASK_SCALE, MASK_MAX / Math.max(r.width, r.height));
+  const side = (v) => Math.max(4, Math.ceil(v * s));
+  return PIXI.RenderTexture.create({ width: side(r.width), height: side(r.height), scaleMode: PIXI.SCALE_MODES.LINEAR });
+}
+
 /** Белое — куда падает дождь; крыши, потолки и вода, лава, болото этого этажа — чёрные. */
-function dryMask(r) {
-  const s = MASK_SCALE;
-  const w = Math.max(4, Math.ceil(r.width * s)), h = Math.max(4, Math.ceil(r.height * s));
-  const rt = PIXI.RenderTexture.create({ width: w, height: h, scaleMode: PIXI.SCALE_MODES.LINEAR });
+function paintMask(rt, r) {
   const root = new PIXI.Container();
-  root.scale.set(s);
-  root.position.set(-r.x * s, -r.y * s);
-  const upper = upperFloor();
+  const sx = rt.width / r.width, sy = rt.height / r.height;
+  root.scale.set(sx, sy);
+  root.position.set(-r.x * sx, -r.y * sy);
+  const upper = upperFloor(), cover = covers();
   if (upper) {
     // Верхний этаж мокнет только там, где есть его пол: белым — непрозрачное картинки.
     const sp = root.addChild(new PIXI.Sprite(upper.texture));
@@ -578,6 +597,8 @@ function dryMask(r) {
     const white = new PIXI.ColorMatrixFilter();
     white.matrix = [0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
     sp.filters = [white];
+  } else if (cover.floors.length) {
+    fill(root, cover.floors, 0xffffff);
   } else {
     const sky = root.addChild(new PIXI.Graphics());
     sky.beginFill(0xffffff, 1).drawRect(r.x, r.y, r.width, r.height).endFill();
@@ -590,7 +611,6 @@ function dryMask(r) {
   // Место, размер и поворот — из документа тайла, не из меша: в хуке
   // `updateScene` (Мастер включил дождь) меш стоит ещё в своих координатах
   // (середина — в половине размера), и лужи выходили в домах.
-  const cover = covers();
   for (const t of cover.tiles) {
     const m = t.mesh;
     if (!m.texture?.valid) continue;
@@ -625,6 +645,11 @@ function dryMask(r) {
 function tick() {
   const dt = Math.min(canvas.app.ticker.deltaMS / 1000, 0.1);
   const w = canvas.scene?.weather ?? "";
+  // Издали Boundless рисует крыши прямо в карте, под погодой: лужи и сугробы легли бы на них.
+  const shown = !boundlessRoofsBaked();
+  if (drifts && !drifts.destroyed) drifts.visible = shown;
+  if (sheen && !sheen.mesh.destroyed) sheen.mesh.visible = shown;
+  if (!shown) return;
   if (drifts && !drifts.destroyed) stepDrifts(dt, SNOW[w] ?? 0);
   if (sheen && !sheen.mesh.destroyed) {
     const u = sheen.mesh.shader.uniforms;
@@ -643,8 +668,10 @@ export function registerWeather() {
   });
   Hooks.on("canvasReady", () => rebuildWeather());
   Hooks.on("canvasTearDown", () => clearWeather());
-  // Крыши и вода — маска мокрого пола; пересобрать, только если идёт дождь.
-  const again = foundry.utils.debounce(() => { if (sheen) rebuildWeather(); }, 300);
+  // Крыши и вода — маска мокрого пола; перерисовать её на месте, только если идёт дождь.
+  const again = foundry.utils.debounce(() => {
+    if (sheen && canvas.ready) paintMask(sheen.mask, canvas.dimensions.sceneRect);
+  }, 300);
   for (const hook of ["createTile", "updateTile", "deleteTile"]) {
     Hooks.on(hook, (doc, changes) => {
       if (doc.parent === canvas.scene && (doc.restrictions?.weather || hook === "updateTile" && changes.restrictions)) again();
@@ -656,9 +683,9 @@ export function registerWeather() {
   });
   watchEffects([...DRY, CUT], again);
   onBoundlessRoof(again);
-  for (const hook of ["createRegion", "updateRegion", "deleteRegion"]) {
-    Hooks.on(hook, (region) => { if (region.parent === canvas.scene && region.behaviors.some((b) => b.type === SURFACE)) again(); });
-  }
+  const surface = (region) => { if (region.parent === canvas.scene && region.behaviors.some((b) => b.type === SURFACE)) again(); };
+  for (const hook of ["createRegion", "updateRegion", "deleteRegion"]) Hooks.on(hook, surface);
+  onReveal(surface);
   for (const hook of ["createRegionBehavior", "updateRegionBehavior", "deleteRegionBehavior"]) {
     Hooks.on(hook, (b) => { if (b.type === SURFACE && b.parent?.parent === canvas.scene) again(); });
   }
