@@ -10,15 +10,15 @@
 // Сцены Картографа приходят целиком, без хуков областей, и со своим светом; горящие
 // тайлы светят сами (см. blaze.js).
 
-import { FX_TYPE, hasEffect } from "./fx.js";
-import { opt } from "./settings.js";
+import { concealed, FX_TYPE, laidOn, onReveal } from "./fx.js";
+import { saved } from "./settings.js";
 
 const MODULE_ID = "burn-living-map";
 const FIRE = "fire";
 
 /** Огонь, каким его видели последний раз: uuid области → `stateOf`; null — ставить было ещё негде. */
 const seen = new Map();
-/** Свет удалённых областей, для отмены удаления: uuid области → данные света; null — света не было. */
+/** Свет областей, где огня не стало: uuid области → данные света; null — света не было. */
 const gone = new Map();
 /** Очередь области: следующее действие ждёт ответа сервера на прежнее. */
 const queue = new Map();
@@ -32,7 +32,7 @@ const quiet = () => ({ isUndo: true });
 
 const fires = (region) => region.behaviors.filter((b) => b.type === FX_TYPE && b.system?.effect === FIRE);
 /** Горит сейчас. */
-const burning = (region) => hasEffect(region, [FIRE]);
+const burning = (region) => laidOn(region).some((s) => s.effect === FIRE);
 /** Огонь на области есть, пусть и выключенный. */
 const laid = (region) => burning(region) || fires(region).length > 0;
 
@@ -42,7 +42,7 @@ function stateOf(region) {
   const b = region.bounds;
   if (!(b.width > 0 && b.height > 0)) return null;
   const behavior = fires(region).find((f) => !f.disabled) ?? fires(region)[0];
-  const spread = (behavior?.system ?? region.flags?.[MODULE_ID])?.spread ?? opt("spread");
+  const spread = (behavior?.system ?? region.flags?.[MODULE_ID])?.spread ?? saved("spread");
   // Костёр горит в середине области и больше трёх клеток не бывает (campfire.js), пожар — вся область.
   const reach = spread >= 0.5 ? Math.max(b.width, b.height) / size / 2 : Math.min(3, Math.min(b.width, b.height) / size / 2);
   // Как костёр Картографа: 3 клетки ярко, 6 тускло; шире огонь — дальше свет.
@@ -52,7 +52,7 @@ function stateOf(region) {
   const level = region.parent.levels.get(levels[0]) ?? region.parent.firstLevel;
   return {
     x: Math.round(b.center.x), y: Math.round(b.center.y), dim: cells(reach + 5.5), bright: cells(reach + 2.5),
-    levels, elevation: level?.elevation.base ?? 0, lit: burning(region)
+    levels, elevation: level?.elevation.base ?? 0, lit: burning(region) && !concealed(region)
   };
 }
 
@@ -89,7 +89,9 @@ async function settle(scene, id, key, { put = false, undo = false }) {
   const region = scene.regions.get(id), light = scene.lights.get(id), was = seen.get(key);
   if (!region || !laid(region)) {
     seen.delete(key);
-    if (!region) gone.set(key, light?.toObject() ?? null);
+    // Свет запоминаем с тем огнём, к которому он был: вернут огонь — вернётся и свет Мастера.
+    if (light) gone.set(key, { light: light.toObject(), was });
+    else if (!region) gone.set(key, null);
     if (light && main()) await light.delete(quiet());
     return;
   }
@@ -105,9 +107,14 @@ async function settle(scene, id, key, { put = false, undo = false }) {
     if (Object.keys(changes).length) await light.update(changes, quiet());
     return;
   }
-  const back = undo ? gone.get(key) : undefined;
-  if (back === null || !put && was !== null) return;
-  if (back || !litAlready(scene, now)) await scene.createEmbeddedDocuments("AmbientLight", [back ?? lamp(id, now)], { ...quiet(), keepId: true });
+  const back = undo || put ? gone.get(key) : undefined;
+  gone.delete(key);
+  if (undo && back === null || !put && was !== null) return;
+  if (!back && litAlready(scene, now)) return;
+  const data = back?.light ?? lamp(id, now);
+  // Пока огня не было, область могли подвинуть или скрыть.
+  if (back?.was) foundry.utils.mergeObject(data, changesOf({ _source: back.light }, back.was, now));
+  await scene.createEmbeddedDocuments("AmbientLight", [data], { ...quiet(), keepId: true });
 }
 
 function ask(region, how = {}) {
@@ -148,6 +155,7 @@ export function registerFirelight() {
   Hooks.on("createRegion", (region, options) => { if (laid(region)) ask(region, { put: true, undo: !!options.isUndo }); });
   Hooks.on("updateRegion", (region) => { if (laid(region) || seen.has(region.uuid)) ask(region); });
   Hooks.on("deleteRegion", (region) => { if (laid(region)) ask(region); });
+  onReveal((region) => { if (laid(region)) ask(region); });
 
   // Поведение добавили, сменили ему эффект, выключили или убрали.
   Hooks.on("createRegionBehavior", (behavior, options) => {

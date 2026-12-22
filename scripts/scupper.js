@@ -14,8 +14,8 @@
 // Слои — `assets/rain/`, сняты скриптом `Kartograf Work/tools/scupper_rain_layers.py`.
 
 import { once, simTime } from "./clock.js";
-import { ownTexture, onScreen } from "./tiles.js";
-import { opt } from "./settings.js";
+import { carry, ownTexture, onScreen } from "./tiles.js";
+import { opt, weatherPower } from "./settings.js";
 
 const MODULE_ID = "burn-living-map";
 const RAIN = { rain: 1, rainStorm: 1.8 };
@@ -27,6 +27,8 @@ const ASSET = `modules/${MODULE_ID}/assets/rain/`;
 const V = "?v=1";
 /** Секунды, за которые вода набирается и стекает. */
 const RISE = 5, FALL = 9;
+/** Текстуры воды рисуются с таким шагом, а не каждый кадр экрана. */
+const FRAME = 1 / 24;
 
 /** @type {Map<string, {tile: Tile, items: object[]}>} */
 const roofs = new Map();
@@ -38,7 +40,7 @@ let wet = 0;
 let lastScene = null;
 
 const on = () => opt("enabled") && opt("groundWeather");
-const rainLevel = () => RAIN[canvas.scene?.weather ?? ""] ?? 0;
+const rainLevel = () => (RAIN[canvas.scene?.weather ?? ""] ?? 0) * weatherPower();
 
 function hash(n) {
   const s = Math.sin(n * 127.1 + 311.7) * 43758.5453;
@@ -104,7 +106,8 @@ function buildOne(tile, [x, y, rot], size, n) {
     if (tm && !tm.destroyed) Object.assign(this._occlusionState, tm._occlusionState);
   };
   canvas.primary.addChild(mesh);
-  return { tile, root, stain, trough, jet, fx, rt, mesh, size, seed: hash(n + tile.id.charCodeAt(tile.id.length - 1)) * 50 };
+  // Дома вразнобой, чтобы текстуры рисовались не все в один кадр.
+  return { tile, root, stain, trough, jet, fx, rt, mesh, size, due: Math.random() * FRAME, seed: hash(n + tile.id.charCodeAt(tile.id.length - 1)) * 50 };
 }
 
 function drop(id) {
@@ -201,6 +204,10 @@ function draw(it, tm, dt, t, L) {
   mesh.alpha = tm.alpha;
   mesh.visible = tm.visible && it.tile?.visible !== false && onScreen(mesh.x, mesh.y, it.size);
   if (!mesh.visible) return;
+  it.due += dt;
+  if (it.due < FRAME) return;
+  dt = it.due;
+  it.due = 0;
 
   // Пятно мокнет медленнее, чем бежит вода; сходит тоже позже.
   const w = wet;
@@ -256,6 +263,7 @@ function draw(it, tm, dt, t, L) {
 /* ------------------------------ Хуки ------------------------------ */
 
 export function registerScuppers() {
+  carry("scuppers");
   Hooks.on("canvasReady", () => {
     const fresh = canvas.scene?.id !== lastScene;
     lastScene = canvas.scene?.id ?? null;

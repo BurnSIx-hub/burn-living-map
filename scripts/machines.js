@@ -28,6 +28,8 @@ LAYOUTS.Signal_Beacon_Arcane_A = { arcs: [0.499, 0.498, 0.165, 0.405, 3, 0xeaf7f
 
 /** Ключ своей раскладки: её нет в таблице, она лежит в пометке тайла. */
 const OWN = "*own";
+/** Мастер выключил технику, хотя по картинке она узнаётся. */
+const OFF = "off";
 
 /**
  * Своя раскладка тайла — пометка `layout`: вентиляторы, лампы, огоньки ассета, которого нет
@@ -68,9 +70,10 @@ function ownLayout(doc) {
   return Object.keys(L).length ? L : null;
 }
 
-/** Ключ раскладки: пометка `machine`, своя раскладка тайла или имя картинки тайла. */
+/** Ключ раскладки: пометка `machine` (`off` — стоит), своя раскладка тайла или имя картинки тайла. */
 function keyOf(doc) {
   const own = doc?.flags?.[MODULE_ID]?.machine;
+  if (own === OFF) return null;
   if (own && LAYOUTS[own]) return own;
   if (ownLayout(doc)) return OWN;
   const src = doc?.texture?.src ?? "";
@@ -562,6 +565,7 @@ function draw(m, dt, t) {
   box.visible = tm.visible && tile.visible !== false && onScreen(tm.x, tm.y, span);
   if (!box.visible) return;
   box.alpha = seenAlpha(tm);
+  paint(m, tm.tint);
   const x0 = -(tm.anchor?.x ?? 0.5) * tw, y0 = -(tm.anchor?.y ?? 0.5) * th;
 
   if (m.arm) drawArm(m, t, x0, y0, tw, th);
@@ -647,6 +651,17 @@ function draw(m, dt, t) {
   }
 }
 
+/** Оттенок тайла — и его частям; огоньки, руны и разряды светят своим. */
+function paint(m, tint) {
+  if (tint === m.tint && !m.belt) return;
+  m.tint = tint;
+  const parts = [
+    ...m.fans.flatMap((f) => [f.a, f.b]), ...Object.values(m.arm?.s ?? {}), m.belt?.ts,
+    ...[m.rotors, m.props].flatMap((k) => (k ? [k.base, ...k.items.flatMap((it) => [it.a.s ?? it.a, it.b.s ?? it.b])] : []))
+  ];
+  for (const s of parts) if (s) s.tint = tint;
+}
+
 /* ------------------------------ Окно тайла ------------------------------ */
 
 const loc = (k) => game.i18n.localize(`BLM.${k}`);
@@ -660,7 +675,7 @@ Hooks.on("renderTileConfig", (app, element) => {
   set.className = `${MODULE_ID}-machine`;
   // Полная подпись в поле не помещается: в списке название, что движется — в подсказке.
   const option = (v) => {
-    const full = loc(`Machine.${v || "none"}`);
+    const full = loc(`Machine.${v || "auto"}`);
     return `<option value="${v}" title="${full}" ${v === now ? "selected" : ""}>${full.split(":")[0]}</option>`;
   };
   set.innerHTML = `
@@ -668,7 +683,7 @@ Hooks.on("renderTileConfig", (app, element) => {
     <div class="form-group">
       <label>${loc("Machine.Label")}</label>
       <div class="form-fields"><select name="flags.${MODULE_ID}.machine">
-        ${["", ...Object.keys(LAYOUTS)].map(option).join("")}
+        ${["", OFF, ...Object.keys(LAYOUTS)].map(option).join("")}
       </select></div>
       <p class="hint">${loc("Machine.Hint")}</p>
     </div>`;

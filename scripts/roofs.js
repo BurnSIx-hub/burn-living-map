@@ -7,6 +7,10 @@
 // по настоящей линии взгляда). Крыша, что сейчас растворилась (под ней свой токен),
 // не дорисовывается: внутри видно как обычно.
 //
+// В разведанное крыша не пишется: иначе вместе с ней туман запоминал бы комнаты, где
+// никто не был. Помнится сама крыша — пока закрыта и пока разведана улица у её края
+// (см. `remember`).
+//
 // Виден ли край — по тому же полю зрения и свету, что рисует Foundry (см. `spotter`):
 // днём под общим светом токен видит всю улицу, а круг его зрения бывает в клетку.
 //
@@ -29,9 +33,15 @@
 // С Картографа 0.2.33 крыша гаснет не над фишкой, а внутри открытой поверхности
 // Foundry 14 (режим SURFACE) — см. `opened`.
 
+import { opt } from "./settings.js";
+
 const MODULE_ID = "burn-living-map";
+/** Слой тайлов в основной группе холста. */
+const TILES = 500;
 /** Край крыши — точки на столько клеток наружу от стены. */
 const RIM_OUT = 0.4;
+
+const on = () => opt("enabled");
 
 function isRoof(tile) {
   const d = tile.document;
@@ -84,7 +94,7 @@ function inRings(rings, p) {
 
 /** Длинная сторона картинки, по которой снимается контур, в точках. */
 const TRACE = 192;
-/** Контуры картинок в долях: у сотни одинаковых крыш он один. */
+/** Контуры картинок в долях: файл → вырезка из него → кольца. У сотни одинаковых крыш он один. */
 const traced = new WeakMap();
 
 /**
@@ -93,13 +103,14 @@ const traced = new WeakMap();
  */
 function silhouette(tex) {
   const base = tex.baseTexture, f = tex.frame;
-  const key = `${base.uid},${f.x},${f.y},${f.width},${f.height}`;
-  const old = traced.get(tex);
-  if (old?.key === key) return old.rings;
+  const key = `${f.x},${f.y},${f.width},${f.height}`;
+  let known = traced.get(base);
+  if (!known) traced.set(base, (known = new Map()));
+  if (known.has(key)) return known.get(key);
   const scale = Math.min(1, TRACE / (Math.max(tex.width, tex.height) * tex.resolution));
   const a = foundry.canvas.TextureLoader.getTextureAlphaData(tex, scale);
   const rings = a ? trace(a) : [];
-  traced.set(tex, { key, rings });
+  known.set(key, rings);
   return rings;
 }
 
@@ -275,8 +286,10 @@ function under(tile, s) {
 /** Крыша открыта: растаяла над фишкой (`occluded`) или спрятана открытой
  * поверхностью — фишка под ней, а у Мастера ещё мышь над ней или зажат Alt.
  * Открытую крышу в поле зрения не дорисовываем: на её месте комната, а не черепица. */
-export function opened(tile) {
-  if (tile.occluded) return true;
+export const opened = (tile) => !!tile.occluded || uncovered(tile);
+
+/** Тайл спрятан открытой поверхностью. */
+export function uncovered(tile) {
   const surface = CONST.OCCLUSION_MODES?.SURFACE ?? 2;
   if (!(tile.mesh.occlusionMode & surface)) return false;
   const open = canvas.masks?.occlusion?.occludedSurfaces;
@@ -293,12 +306,12 @@ export function opened(tile) {
 }
 
 /** С полем зрения фишки крыша открывается только над фишкой. По Alt и под мышью
- * (так открывает поверхности ядро) игрок увидел бы комнату: крышу, видную с
- * улицы, модуль дорисовывает в поле зрения, и туман войны помнит место под ней
- * как разведанное. Мастер без поля зрения открывает крыши как в ядре. */
+ * (так открывает поверхности ядро) крыша пропадала бы у игрока, а на старых сценах,
+ * где туман успел запомнить дома целиком, видна была бы и комната. Мастер без поля
+ * зрения открывает крыши как в ядре. */
 function keepTokenOpened(open) {
   const removed = [];
-  if (!open.size || !canvas.effects.visionSources.some((s) => s.active)) return removed;
+  if (!on() || !open.size || !canvas.effects.visionSources.some((s) => s.active)) return removed;
   const tiles = roofs().filter((t) => !handled(t));
   if (!tiles.length) return removed;
   const tokens = canvas.tokens._getOccludableTokens?.() ?? [];
@@ -364,10 +377,48 @@ function drawRoof(sight, parts) {
   }
 }
 
+/** Имя рисунка с крышами, что помнятся в тумане. */
+const MEMORY = `${MODULE_ID}.roofs`;
+
+/** Разведана ли улица у края крыши. Да — это надолго: пока туман не сбросят (тогда он новый). */
+function rimKnown(sh) {
+  const fog = canvas.fog.sprite;
+  if (sh.fog === fog) return true;
+  if (!sh.rim.some((p) => canvas.fog.isPointExplored(p))) return false;
+  sh.fog = fog;
+  return true;
+}
+
+/**
+ * Закрытые крыши у разведанных улиц — в разведанное, но только на экране: в сам туман,
+ * который хранит Foundry, они не попадают, и открытая крыша не показывает чужую комнату.
+ */
+function remember(group = canvas.visibility) {
+  const box = group?.explored;
+  if (!box || box.destroyed) return;
+  let g = box.children.find((c) => c.name === MEMORY);
+  if (!g) {
+    g = box.addChild(new PIXI.LegacyGraphics());
+    g.name = MEMORY;
+    g.blendMode = PIXI.BLEND_MODES.MAX_COLOR;
+  }
+  g.clear();
+  if (!on() || !canvas.fog.fogExploration || !canvas.fog.tokenVision) return;
+  g.beginFill(0xFF0000);
+  for (const tile of roofs()) {
+    if (handled(tile) || opened(tile)) continue;
+    const sh = shapeOf(tile);
+    if (rimKnown(sh)) drawRoof(g, sh.parts);
+  }
+  g.endFill();
+}
+
 function drawSeenRoofs(group) {
   shut = null;
-  const sight = group.vision?.sight;
-  if (!sight) return;
+  remember(group);
+  // «Предпросмотр» взгляда Foundry показывает, но в разведанное не пишет.
+  const sight = group.vision?.sight?.preview;
+  if (!sight || !on()) return;
   const sources = [...canvas.effects.visionSources].filter((s) => s.active && !s.isPreview && !s.isBlinded);
   if (!sources.length) return;
   const reach = sources.map((s) => s.los?.bounds ?? s.los?.getBounds?.()).filter(Boolean);
@@ -409,6 +460,7 @@ function underRoof(wall) {
 // Растворилась крыша или вернулась — маску и значки надо пересчитать.
 let lastState = "";
 function roofState() {
+  if (!on()) return "";
   return roofs().map((t) => (opened(t) ? "1" : "0")).join("");
 }
 function watchOcclusion() {
@@ -462,11 +514,14 @@ function floorOf(doc) {
 }
 
 /**
- * Створка двери — на пол своего этажа (поверх пола, под токенами). Раньше всегда
- * на 0: на верхнем этаже створка уходила под его картинку и дверь казалась нарисованной.
+ * Створка двери — на пол своего этажа, поверх тайлов этой высоты (пол бывает и из них)
+ * и под токенами. Раньше всегда на 0: на верхнем этаже створка уходила под его картинку
+ * и дверь казалась нарисованной.
  */
 function sinkDoor(mesh) {
+  if (!on()) return;
   const floor = floorOf(mesh.object?.document);
+  mesh.sortLayer = TILES;
   for (const pos of [mesh._closedPosition, mesh._animatedPosition]) {
     if (!pos) continue;
     pos.elevation = floor;
@@ -474,6 +529,18 @@ function sinkDoor(mesh) {
   }
   mesh.elevation = floor;
   mesh.sort = Infinity;
+}
+
+/** Модуль включили или выключили: створки и поле зрения — заново. */
+export function rebuildRoofs() {
+  if (!canvas.ready) return;
+  for (const wall of canvas.walls.placeables) {
+    for (const mesh of wall.doorMeshes ?? []) if (!mesh.destroyed) mesh.initialize(wall.document.animation);
+  }
+  canvas.primary.sortDirty = true;
+  shut = null;
+  lastState = roofState();
+  canvas.perception.update({ refreshVision: true, refreshOcclusion: true });
 }
 
 export function registerRoofs() {
@@ -489,13 +556,15 @@ export function registerRoofs() {
     // Открытую «опускающуюся» дверь ядро после анимации кладёт на высоту 0 — тоже на пол этажа.
     const refresh = DoorMesh.prototype.refresh;
     DoorMesh.prototype.refresh = function (...args) {
-      if (this._animatedPosition?.elevation === 0) this._animatedPosition.elevation = floorOf(this.object?.document);
+      if (on() && this._animatedPosition?.elevation === 0) this._animatedPosition.elevation = floorOf(this.object?.document);
       return refresh.apply(this, args);
     };
   }
 
   Hooks.on("visibilityRefresh", drawSeenRoofs);
   Hooks.on("canvasReady", () => { lastState = ""; removed = []; shut = null; });
+  // Разведали улицу — у неё помнятся и крыши.
+  Hooks.once("canvasReady", () => canvas.fog.addEventListener("explored", () => { if (canvas.ready) remember(); }));
   watchSurfaces();
 
   const DoorControl = foundry.canvas.containers.DoorControl;
@@ -505,7 +574,7 @@ export function registerRoofs() {
       configurable: true,
       get() {
         if (!base.get.call(this)) return false;
-        if (canvas.walls?.active) return true;
+        if (!on() || canvas.walls?.active) return true;
         try {
           return !underRoof(this.wall);
         } catch {

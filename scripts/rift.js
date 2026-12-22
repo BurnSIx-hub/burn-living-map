@@ -4,17 +4,20 @@
 // - разлом открывается и закрывается: щель растёт от середины к концам
 //   (uOpen 0..1). Открытие видят все, у кого сцена на экране: хук createRegion;
 //   закрытие — пометка `closing`, через OPEN_TIME Мастер удаляет область;
+// - разлом бывает и поведением области (окно Wild Canvas): открывается и закрывается
+//   так же, только свет ему не ставится;
 // - ось и размеры щели берутся из формы области (главная ось её точек), так что
 //   разлом ложится вдоль любой нарисованной области; у круга — направление по id;
 // - Мастер ставит разлом протяжкой мыши (`placeRift`) или пускает «шторм
 //   аномалий» (`startStorm`): разломы сами возникают в выбранном месте и гаснут;
 // - у разлома может быть свет Foundry (виден ночью, освещает токены) и срок
-//   жизни (`expires`). Сроки и недозакрытые разломы подхватываются после
-//   перезагрузки у главного Мастера.
+//   жизни (`expires`). Свет ходит за областью. За сроками всех сцен следит главный
+//   Мастер, после перезагрузки тоже.
 //
 // Из макроса: `game.modules.get("burn-living-map").api.rift.place({ color: 0 })`.
 
 import { simTime } from "./clock.js";
+import { concealed, FX_TYPE, laidOn, onReveal } from "./fx.js";
 
 const MODULE_ID = "burn-living-map";
 export const RIFT = "rift";
@@ -25,8 +28,11 @@ const COLORS = ["#9a5cff", "#4cd8ff", "#ffc452", "#ff4760"];
 
 const loc = (k) => game.i18n.localize(`BLM.Rift.${k}`);
 const clock = simTime;
-const isRift = (r) => r.flags?.[MODULE_ID]?.effect === RIFT;
+const isRift = (r) => laidOn(r).some((s) => s.effect === RIFT);
 const own = (r) => r.flags?.[MODULE_ID] ?? {};
+const main = () => !!game.users.activeGM?.isSelf;
+/** Номер цвета 0–3, что бы ни прислал макрос. */
+const tone = (c) => Math.min(COLORS.length - 1, Math.max(0, Math.round(Number(c) || 0)));
 
 /* ------------------------------ Открытие и закрытие ------------------------------ */
 
@@ -36,18 +42,45 @@ const timers = new Map();
 const motion = new Map();
 
 // Модуль подключается раньше main.js, поэтому эти хуки срабатывают до пересборки мешей.
+const open = (region) => motion.set(region.id, { from: clock(), opening: true });
+Hooks.on("preCreateRegion", (region) => {
+  // Закрытый разлом вернули через Ctrl+Z или скопировали: он снова открыт, прошедший срок не в счёт.
+  const f = own(region), stale = {};
+  if (f.closing) stale.closing = _del;
+  if (f.expires < Date.now()) stale.expires = _del;
+  if (Object.keys(stale).length) region.updateSource({ flags: { [MODULE_ID]: stale } });
+});
 Hooks.on("createRegion", (region) => {
-  if (isRift(region)) motion.set(region.id, { from: clock(), opening: true });
+  if (!isRift(region)) return;
+  open(region);
+  if (!main()) return;
+  const f = own(region);
+  if (f.expires) schedule(region, f.expires - Date.now());
+  lightLater(region);
+});
+Hooks.on("createRegionBehavior", (behavior) => {
+  if (behavior.type === FX_TYPE && behavior.system.effect === RIFT) open(behavior.parent);
+});
+Hooks.on("updateRegionBehavior", (behavior, changes) => {
+  if (behavior.type === FX_TYPE && changes.system?.effect === RIFT) open(behavior.parent);
 });
 Hooks.on("updateRegion", (region, changes) => {
-  if (changes.flags?.[MODULE_ID]?.closing === true) motion.set(region.id, { from: clock(), opening: false });
+  const flags = changes.flags?.[MODULE_ID] ?? {};
+  if (flags.closing === true) motion.set(region.id, { from: clock(), opening: false });
+  // Закрыли только разлом, область осталась; или закрытие отменили — щель снова раскрывается.
+  else if (("closing" in flags || "-=closing" in flags) && !own(region).closing) {
+    if (!isRift(region)) motion.delete(region.id);
+    else { open(region); lightLater(region); }
+  }
+  else if (["shapes", "levels", "hidden", "attachment"].some((k) => k in changes)) moveLight(region);
 });
+onReveal((region) => moveLight(region));
 Hooks.on("deleteRegion", (region) => {
   motion.delete(region.id);
   // Удалили область вручную: свет разлома и срок его жизни уходят вместе с ней.
   clearTimeout(timers.get(region.uuid));
   timers.delete(region.uuid);
-  if (isRift(region) && game.users.activeGM?.isSelf) dropLight(region.parent, region);
+  if (main()) dropLight(region.parent, region);
 });
 
 /** Насколько разлом открыт у этого игрока: 0..1. */
@@ -119,18 +152,18 @@ function schedule(region, ms) {
  * @param {number} [o.color]  0 фиолетовый, 1 бирюзовый, 2 золотой, 3 алый
  * @param {number} [o.life]   через сколько секунд закрыться сам; 0 — пока не закроют
  * @param {boolean} [o.light] свет Foundry вокруг (виден в темноте, освещает токены)
+ * @param {Level|string|null} [o.level] этаж (по умолчанию тот, что у Мастера на экране)
  */
-async function openRift({ x, y, length = 3, width = null, angle = null, color = 0, life = 0, light = true, scene = canvas.scene, storm = false } = {}) {
+async function openRift({ x, y, length = 3, width = null, angle = null, color = 0, life = 0, light = true, scene = canvas.scene, storm = false, level = scene === canvas.scene ? canvas.level : null } = {}) {
   if (!gmOnly() || !scene || !Number.isFinite(x) || !Number.isFinite(y)) return null;
   const grid = scene.grid.size;
   length = Math.max(1, Number(length) || 3);
   width = Math.max(0.8, Number(width) || length * 0.45);
   angle = Number.isFinite(Number(angle)) && angle !== null ? Number(angle) : Math.random() * 180;
-  color = Math.min(3, Math.max(0, Math.round(Number(color) || 0)));
-  const f = { effect: RIFT, riftColor: color, ...(storm ? { storm: true } : {}) };
+  color = tone(color);
+  const f = { effect: RIFT, riftColor: color, ...(light ? { lit: true } : {}), ...(storm ? { storm: true } : {}) };
   if (life > 0) f.expires = Date.now() + life * 1000;
-  // На том этаже, что у Мастера на экране.
-  const level = scene === canvas.scene ? canvas.level : null;
+  if (typeof level === "string") level = scene.levels.get(level);
   const levels = level ? [level.id] : [];
   const [region] = await scene.createEmbeddedDocuments("Region", [{
     name: loc("Name"),
@@ -139,28 +172,32 @@ async function openRift({ x, y, length = 3, width = null, angle = null, color = 
     levels,
     flags: { [MODULE_ID]: f }
   }]);
-  if (!region) return null;
-  if (life > 0) schedule(region, life * 1000);
-  // Свет загорается, когда щель уже раскрылась наполовину.
-  if (light) {
-    setTimeout(async () => {
-      if (!scene.regions.has(region.id) || own(region).closing) return;
-      const d = scene.grid.distance;
-      const [l] = await scene.createEmbeddedDocuments("AmbientLight", [{
-        x, y, levels,
-        elevation: level?.elevation.base ?? 0,
-        config: {
-          dim: (length / 2 + 1.5) * d, bright: Math.max(0.5, width / 2) * d,
-          color: COLORS[color], alpha: 0.3, luminosity: 0.45, attenuation: 0.8,
-          animation: { type: "energy", speed: 3, intensity: 3 }
-        },
-        flags: { [MODULE_ID]: { rift: region.id } }
-      }]);
-      if (l && scene.regions.has(region.id)) await region.setFlag(MODULE_ID, "riftLight", l.id);
-      else l?.delete();
-    }, (OPEN_TIME * 1000) / 2);
-  }
-  return region;
+  return region ?? null;
+}
+
+/** Свет загорается, когда щель уже раскрылась наполовину; ставит его главный Мастер. */
+function lightLater(region) {
+  if (main() && own(region).lit) setTimeout(() => lightUp(region), (OPEN_TIME * 1000) / 2);
+}
+
+/** Поставить разлому свет (пометка `lit`): размер — по самой области, поэтому годится и вернувшейся через Ctrl+Z. */
+async function lightUp(region) {
+  const scene = region.parent;
+  const gone = () => !scene?.regions.has(region.id) || own(region).closing || !isRift(region);
+  if (gone() || lightsOf(scene, region).length) return;
+  const { radiusX = scene.grid.size * 1.5, radiusY = scene.grid.size * 0.7 } = region.shapes[0] ?? {};
+  const d = scene.grid.distance / scene.grid.size;
+  await scene.createEmbeddedDocuments("AmbientLight", [{
+    ...placeOf(region),
+    config: {
+      dim: radiusX * d + 1.5 * scene.grid.distance, bright: Math.max(0.5 * scene.grid.distance, radiusY * d),
+      color: COLORS[tone(own(region).riftColor)], alpha: 0.3, luminosity: 0.45, attenuation: 0.8,
+      animation: { type: "energy", speed: 3, intensity: 3 }
+    },
+    flags: { [MODULE_ID]: { rift: region.id } }
+  }]);
+  // Пока свет ставился, разлом закрыли.
+  if (gone()) dropLight(scene, region);
 }
 
 /** Закрыть разлом: щель сходится у всех, потом область и свет удаляются. */
@@ -169,16 +206,46 @@ async function closeRift(region) {
   const scene = region.parent;
   clearTimeout(timers.get(region.uuid));
   timers.delete(region.uuid);
-  await region.setFlag(MODULE_ID, "closing", true);
-  setTimeout(() => dropLight(scene, region), 800);
-  setTimeout(() => { if (scene.regions.has(region.id)) region.delete(); }, OPEN_TIME * 1000 + 300);
+  // У разлома из прежней версии пометки `lit` нет, а свет есть.
+  const lit = lightsOf(scene, region).length > 0;
+  await region.update({ flags: { [MODULE_ID]: { closing: true, ...(lit ? { lit } : {}) } } });
+  setTimeout(() => { if (own(region).closing) dropLight(scene, region); }, 800);
+  setTimeout(() => finish(region), OPEN_TIME * 1000 + 300);
+}
+
+/** Щель сошлась. Есть у области другие поведения — убрать только разлом, иначе всю область. */
+async function finish(region) {
+  const scene = region.parent;
+  if (!scene?.regions.has(region.id) || !own(region).closing) return;
+  dropLight(scene, region);
+  const rifts = region.behaviors.filter((b) => b.type === FX_TYPE && b.system.effect === RIFT);
+  if (region.behaviors.size === rifts.length) return region.delete();
+  if (rifts.length) await region.deleteEmbeddedDocuments("RegionBehavior", rifts.map((b) => b.id));
+  const f = own(region), unset = {};
+  for (const key of ["closing", "expires", "storm", "lit", "riftColor", ...(f.effect === RIFT ? ["effect"] : [])]) if (key in f) unset[key] = _del;
+  await region.update({ flags: { [MODULE_ID]: unset } });
+}
+
+/** Свет разлома: по пометке света. У копии области пометок разлома хватает, а света своего нет. */
+const lightsOf = (scene, region) => scene?.lights.filter((l) => l.flags?.[MODULE_ID]?.rift === region.id) ?? [];
+
+/** Где стоять свету: середина области, её этаж; скрытый разлом не светит. */
+function placeOf(region) {
+  const { center } = region.bounds, levels = [...region.levels];
+  const level = region.parent.levels.get(levels[0]) ?? region.parent.firstLevel;
+  return { x: Math.round(center.x), y: Math.round(center.y), levels, elevation: level?.elevation.base ?? 0, hidden: concealed(region) };
+}
+
+/** Область разлома сдвинули, скрыли или перенесли на другой этаж — свет за ней. */
+function moveLight(region) {
+  if (!main() || !isRift(region)) return;
+  const lights = lightsOf(region.parent, region);
+  // Мимо истории слоя: Ctrl+Z отменяет сдвиг области, а не света.
+  if (lights.length) region.parent.updateEmbeddedDocuments("AmbientLight", lights.map((l) => ({ _id: l.id, ...placeOf(region) })), { isUndo: true });
 }
 
 function dropLight(scene, region) {
-  if (!scene) return;
-  const ids = scene.lights.filter((l) => l.flags?.[MODULE_ID]?.rift === region.id).map((l) => l.id);
-  const id = own(region).riftLight;
-  if (id && scene.lights.has(id) && !ids.includes(id)) ids.push(id);
+  const ids = lightsOf(scene, region).map((l) => l.id);
   if (ids.length) scene.deleteEmbeddedDocuments("AmbientLight", ids);
 }
 
@@ -190,17 +257,23 @@ function closeRifts({ scene = canvas.scene, storm = false } = {}) {
   return list.length;
 }
 
-// После перезагрузки: недозакрытые убрать, сроки жизни завести заново. Только главный Мастер.
-Hooks.on("canvasReady", () => {
-  if (!game.user.isGM || game.users.activeGM?.isSelf === false) return;
-  const scene = canvas.scene;
-  for (const r of scene?.regions ?? []) {
-    if (!isRift(r)) continue;
-    const f = own(r);
-    if (f.closing) { dropLight(scene, r); r.delete(); }
-    else if (f.expires && !timers.has(r.uuid)) schedule(r, f.expires - Date.now());
+/** Сроки жизни разломов всех сцен — у главного Мастера; недозакрытые после перезагрузки убрать. */
+function resume() {
+  if (!main()) return;
+  for (const scene of game.scenes) {
+    for (const r of [...scene.regions]) {
+      const f = own(r);
+      if (!f.closing && !f.expires || !isRift(r)) continue;
+      if (!f.closing) {
+        if (!timers.has(r.uuid)) schedule(r, f.expires - Date.now());
+      // Закрывает другой Мастер — даём ему закончить; вышел раньше — закончим за него.
+      } else setTimeout(() => finish(r), motion.has(r.id) ? OPEN_TIME * 1000 + 2000 : 0);
+    }
   }
-});
+}
+Hooks.once("ready", resume);
+// Главный Мастер вышел — сроки у того, кто им стал.
+Hooks.on("userConnected", () => resume());
 
 /* ------------------------------ Мастер: поставить мышью ------------------------------ */
 
@@ -214,7 +287,7 @@ function placeRift(opts = {}) {
   return new Promise((resolve) => {
     const view = canvas.app.view;
     const line = canvas.controls.addChild(new PIXI.Graphics());
-    const tint = Number(`0x${COLORS[opts.color ?? 0].slice(1)}`);
+    const tint = Number(`0x${COLORS[tone(opts.color)].slice(1)}`);
     let start = null, placed = false;
     const at = (e) => canvas.canvasCoordinatesFromClient({ x: e.clientX, y: e.clientY });
     const done = (value) => {
@@ -250,15 +323,21 @@ function placeRift(opts = {}) {
       if (!start) return;
       e.stopImmediatePropagation();
       e.preventDefault();
-      const end = at(e);
+      const end = at(e), from = start;
       start = null;
       placed = true;
-      const dx = end.x - start.x, dy = end.y - start.y;
+      const dx = end.x - from.x, dy = end.y - from.y;
       const len = Math.hypot(dx, dy) / canvas.grid.size;
       const where = len >= 1
-        ? { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2, length: len, angle: Math.toDegrees(Math.atan2(dy, dx)) }
-        : { x: start.x, y: start.y };
-      done(await openRift({ ...opts, ...where }));
+        ? { x: (from.x + end.x) / 2, y: (from.y + end.y) / 2, length: len, angle: Math.toDegrees(Math.atan2(dy, dx)) }
+        : { x: from.x, y: from.y };
+      let made = null;
+      try {
+        made = await openRift({ ...opts, ...where });
+      } finally {
+        // Не вышло — холст всё равно снова принимает щелчки.
+        done(made);
+      }
     };
     const key = (e) => {
       if (e.key !== "Escape") return;
@@ -279,9 +358,11 @@ function placeRift(opts = {}) {
 let storm = null;
 const rand = (a, b) => a + Math.random() * (b - a);
 
-/** Откуда брать места: видимая часть сцены, вокруг токенов или внутри области. */
+/** Откуда брать места: видимая часть сцены, вокруг токенов (на их этаже) или внутри области. */
 function picker(scene, area, radius) {
   const grid = scene.grid.size;
+  // Этаж — тот, что на экране сейчас: сцену Мастер потом может и закрыть.
+  const level = canvas.level;
   const rect = scene.dimensions.sceneRect;
   if (area === "region") {
     const reg = canvas.regions?.controlled?.[0]?.document;
@@ -289,7 +370,7 @@ function picker(scene, area, radius) {
     const b = reg.bounds;
     return () => {
       for (let i = 0; i < 20; i++) {
-        const p = { x: rand(b.left, b.right), y: rand(b.top, b.bottom) };
+        const p = { x: rand(b.left, b.right), y: rand(b.top, b.bottom), level };
         if (reg.polygonTree?.testPoint?.(p) ?? true) return p;
       }
       return null;
@@ -303,7 +384,7 @@ function picker(scene, area, radius) {
       const t = scene.tokens.get(ids[Math.floor(Math.random() * ids.length)]);
       if (!t) return null;
       const r = rand(1.5, Math.max(2, radius)) * grid, a = rand(0, Math.PI * 2);
-      const p = { x: t.x + (t.width * grid) / 2 + Math.cos(a) * r, y: t.y + (t.height * grid) / 2 + Math.sin(a) * r };
+      const p = { x: t.x + (t.width * grid) / 2 + Math.cos(a) * r, y: t.y + (t.height * grid) / 2 + Math.sin(a) * r, level: t.level };
       return rect.contains(p.x, p.y) ? p : null;
     };
   }
@@ -313,7 +394,7 @@ function picker(scene, area, radius) {
   const v = new PIXI.Rectangle(canvas.stage.pivot.x - width / 2 / s, canvas.stage.pivot.y - height / 2 / s, width / s, height / s);
   const r = v.intersection(rect).pad(-grid);
   if (r.width <= 0 || r.height <= 0) return null;
-  return () => ({ x: rand(r.left, r.right), y: rand(r.top, r.bottom) });
+  return () => ({ x: rand(r.left, r.right), y: rand(r.top, r.bottom), level });
 }
 
 /**
@@ -324,10 +405,11 @@ function picker(scene, area, radius) {
  */
 function startStorm({ count = 3, every = 5, life = 12, length = [1.5, 3.5], color = 0, light = true, area = "view", radius = 6 } = {}) {
   if (!gmOnly() || !canvas.ready) return false;
-  stopStorm({ close: false, quiet: true });
   const scene = canvas.scene;
   const pick = picker(scene, area, radius);
+  // Новой буре негде идти — прежняя продолжается.
   if (!pick) { ui.notifications.warn(loc("NoArea")); return false; }
+  stopStorm({ close: false, quiet: true });
   const grid = scene.grid.size;
   const [lo, hi] = Array.isArray(length) ? length : [length, length];
   let busy = false;

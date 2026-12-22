@@ -166,33 +166,26 @@ function untie(r) {
   r.filter = null;
 }
 
-/** Концы верёвки на экране: вдоль длинной стороны тайла, через середину. У гамака — его крюки. */
+/**
+ * Концы верёвки на экране, `ends` — в долях картинки от её середины: крюки гамака. Без них —
+ * вдоль длинной стороны тайла, через середину.
+ */
 function ropeEnds(tile, ends) {
-  const s = tile.document.shape ?? tile.document;
-  if (ends) {
-    const d = tile.document;
-    const rad = ((s.rotation ?? d.rotation) * Math.PI) / 180;
-    const [c, sn] = [Math.cos(rad), Math.sin(rad)];
-    // Отражённый меш (тайл Foundry или меш Boundless, см. boundless.js): концы — точки
-    // картинки, и они отражаются вместе с ней.
-    const sx = Math.sign(tile.mesh.scale.x) || 1, sy = Math.sign(tile.mesh.scale.y) || 1;
-    const at = (fx, fy) => {
-      const x = fx * sx * d.width, y = fy * sy * d.height;
-      return { x: s.x + x * c - y * sn, y: s.y + x * sn + y * c };
-    };
-    const A = at(ends[0], ends[1]), B = at(ends[2], ends[3]);
-    const len = Math.hypot(B.x - A.x, B.y - A.y) || 1;
-    const m = tile.mesh.parent.worldTransform;
-    return { a: m.apply(A), b: m.apply(B), along: [(B.x - A.x) / len, (B.y - A.y) / len] };
-  }
-  const { width, height } = tile.document;
-  const rad = ((s.rotation ?? tile.document.rotation) * Math.PI) / 180;
-  const half = Math.max(width, height) / 2;
-  const along = width >= height ? [Math.cos(rad), Math.sin(rad)] : [-Math.sin(rad), Math.cos(rad)];
+  const d = tile.document, s = d.shape ?? d, { anchor, scale } = tile.mesh;
+  ends ??= d.width >= d.height ? [-0.5, 0, 0.5, 0] : [0, -0.5, 0, 0.5];
+  const rad = ((s.rotation ?? d.rotation) * Math.PI) / 180;
+  const [c, sn] = [Math.cos(rad), Math.sin(rad)];
+  // Место тайла — его точка привязки. Отражённый меш (тайл Foundry или меш Boundless, см.
+  // boundless.js): концы — точки картинки, и они отражаются вместе с ней.
+  const sx = Math.sign(scale.x) || 1, sy = Math.sign(scale.y) || 1;
+  const at = (fx, fy) => {
+    const x = (fx + 0.5 - anchor.x) * sx * d.width, y = (fy + 0.5 - anchor.y) * sy * d.height;
+    return { x: s.x + x * c - y * sn, y: s.y + x * sn + y * c };
+  };
+  const A = at(ends[0], ends[1]), B = at(ends[2], ends[3]);
+  const len = Math.hypot(B.x - A.x, B.y - A.y) || 1;
   const m = tile.mesh.parent.worldTransform;
-  const a = m.apply({ x: s.x - along[0] * half, y: s.y - along[1] * half });
-  const b = m.apply({ x: s.x + along[0] * half, y: s.y + along[1] * half });
-  return { a, b, along };
+  return { a: m.apply(A), b: m.apply(B), along: [(B.x - A.x) / len, (B.y - A.y) / len] };
 }
 
 function tie(r) {

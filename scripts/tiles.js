@@ -1,7 +1,8 @@
-// Общее у всего, что оживляет тайлы: следить за правками тайлов, знать, насколько
-// видна картинка тайла и попадает ли место на экран.
+// Общее у всего, что оживляет тайлы: следить за правками тайлов, двигать их меши, знать,
+// насколько видна картинка тайла и попадает ли место на экран.
 
 import { once } from "./clock.js";
+import { uncovered } from "./roofs.js";
 
 const MODULE_ID = "burn-living-map";
 
@@ -43,6 +44,69 @@ export function watchTiles({ wants, has, drop, add, moves = false }) {
 }
 
 /**
+ * Точки на тайле (`[x, y, …]` в точках сцены, пометка `key`) едут за ним: Мастер двигает,
+ * поворачивает, тянет или отражает крышу — трубы и сливы пересчитываются той же правкой.
+ */
+export function carry(key) {
+  Hooks.on("preUpdateTile", (doc, changes) => {
+    const list = doc.flags?.[MODULE_ID]?.[key];
+    if (!Array.isArray(list) || !list.length || changes.flags?.[MODULE_ID]?.[key]) return;
+    const was = { x: doc.x, y: doc.y, width: doc.width, height: doc.height, rotation: doc.rotation, scaleX: doc.texture.scaleX, scaleY: doc.texture.scaleY };
+    const now = Object.fromEntries(Object.keys(was).map((k) => [k, changes[k] ?? changes.texture?.[k] ?? was[k]]));
+    if (Object.keys(was).every((k) => was[k] === now[k])) return;
+    foundry.utils.setProperty(changes, `flags.${MODULE_ID}.${key}`, list.map((p) => moved(p, was, now, key === "scuppers")));
+  });
+}
+
+function moved([x, y, more, ...rest], was, now, turns) {
+  const a = -Math.toRadians(was.rotation), b = Math.toRadians(now.rotation);
+  const dx = x - was.x, dy = y - was.y;
+  const kx = (now.width * now.scaleX) / (was.width * was.scaleX || 1), ky = (now.height * now.scaleY) / (was.height * was.scaleY || 1);
+  const u = (dx * Math.cos(a) - dy * Math.sin(a)) * kx;
+  const v = (dx * Math.sin(a) + dy * Math.cos(a)) * ky;
+  const to = (n) => Math.round(n * 100) / 100;
+  const out = [to(now.x + u * Math.cos(b) - v * Math.sin(b)), to(now.y + u * Math.sin(b) + v * Math.cos(b))];
+  // Третье у слива — поворот (0 — носик вверх), у трубы — ширина.
+  if (more !== undefined) {
+    let turn = Number(more) - was.rotation;
+    if (kx < 0) turn = -turn;
+    if (ky < 0) turn = 180 - turn;
+    out.push(turns ? to((((turn + now.rotation) % 360) + 360) % 360) : more, ...rest);
+  }
+  return out;
+}
+
+/**
+ * Сцену растянули с переносом объектов: ядро двигает тайлы сам, а точки из наших пометок —
+ * рельсы, трубы, сливы, норы — переносим той же правкой.
+ */
+export function registerResize() {
+  Hooks.on("preUpdateScene", (scene, changed, options) => {
+    if (!options.autoReposition || !Array.isArray(changed.tiles)) return;
+    const next = scene.clone(foundry.utils.deepClone(changed));
+    const kx = next.width / scene.width, ky = next.height / scene.height, k = (kx + ky) / 2;
+    const ox = next.dimensions.sceneX - kx * scene.dimensions.sceneX, oy = next.dimensions.sceneY - ky * scene.dimensions.sceneY;
+    const to = (n) => Math.round(n * 100) / 100;
+    const at = ([x, y, ...rest]) => [to(x * kx + ox), to(y * ky + oy), ...rest];
+    for (const data of changed.tiles) {
+      const f = scene.tiles.get(data._id)?.flags?.[MODULE_ID];
+      if (!f) continue;
+      const own = {};
+      if (Array.isArray(f.rail?.path)) own.rail = { path: f.rail.path.map(at), lag: to((Number(f.rail.lag) || 0) * k) };
+      // У трубы третье число — ширина, у слива — поворот.
+      if (Array.isArray(f.chimneys)) own.chimneys = f.chimneys.map((p) => { const [x, y, size, ...rest] = at(p); return size === undefined ? [x, y] : [x, y, to(size * k), ...rest]; });
+      if (Array.isArray(f.scuppers)) own.scuppers = f.scuppers.map(at);
+      if (f.scupperSize) own.scupperSize = to(f.scupperSize * k);
+      if (!foundry.utils.isEmpty(own)) foundry.utils.mergeObject(data, { flags: { [MODULE_ID]: own } });
+    }
+    const pits = scene.flags?.[MODULE_ID]?.burrows;
+    if (pits?.length && !changed.flags?.[MODULE_ID]?.burrows) {
+      foundry.utils.setProperty(changed, `flags.${MODULE_ID}.burrows`, pits.map((b) => { const [x, y] = at([b.x, b.y]); return { ...b, x: Math.round(x), y: Math.round(y) }; }));
+    }
+  });
+}
+
+/**
  * Загрузить свою картинку и не отдавать её сборщику Foundry: тот при перерисовке холста
  * уничтожает всё, к чему четверть часа не обращались, — и вода или угли пропадали.
  */
@@ -51,10 +115,84 @@ export function ownTexture(src) {
   return foundry.canvas.loadTexture(src);
 }
 
-/** Насколько видна картинка тайла: прозрачность из настроек тайла и затухание над фишкой. */
+/* ------------------------------ Место меша ------------------------------ */
+
+/**
+ * Кто и на сколько сдвинул меш. Один тайл бывает и парящим, и плавучим, и на рельсах:
+ * каждый кладёт сюда только свой сдвиг от места тайла, а место на всех одно. Раньше каждый
+ * помнил своё и принимал чужой сдвиг за правку тайла — сдвиги копились, и тайл уплывал.
+ * @type {WeakMap<object, {base: object, set: object|null, by: Map<string, object>}>}
+ */
+const poses = new WeakMap();
+
+function poseOf(mesh) {
+  let p = poses.get(mesh);
+  if (!p) poses.set(mesh, (p = { base: {}, set: null, by: new Map() }));
+  // Foundry сам переставил меш (правка тайла) — это новое место.
+  const { base, set } = p;
+  if (!set || mesh.position.x !== set.x || mesh.position.y !== set.y) Object.assign(base, { x: mesh.position.x, y: mesh.position.y });
+  if (!set || mesh.rotation !== set.r) base.r = mesh.rotation;
+  if (!set || mesh.scale.x !== set.sx || mesh.scale.y !== set.sy) Object.assign(base, { sx: mesh.scale.x, sy: mesh.scale.y });
+  return p;
+}
+
+function put(mesh, { base, by }) {
+  const to = { x: base.x, y: base.y, r: base.r, sx: base.sx, sy: base.sy };
+  for (const { x = 0, y = 0, turn = 0, grow = 1 } of by.values()) {
+    to.x += x;
+    to.y += y;
+    to.r += turn;
+    to.sx *= grow;
+    to.sy *= grow;
+  }
+  mesh.position.set(to.x, to.y);
+  mesh.rotation = to.r;
+  mesh.scale.set(to.sx, to.sy);
+  return { x: mesh.position.x, y: mesh.position.y, r: mesh.rotation, sx: mesh.scale.x, sy: mesh.scale.y };
+}
+
+/** Где меш стоит без сдвигов: `{ x, y, r, sx, sy }`. */
+export const standing = (mesh) => poseOf(mesh).base;
+
+/** Сдвинуть меш от его места: `who` — кто двигает, `by` — `{ x, y, turn, grow }`. */
+export function shift(mesh, who, by) {
+  const p = poseOf(mesh);
+  p.by.set(who, by);
+  p.set = put(mesh, p);
+}
+
+/** Больше не двигать: последний ушёл — меш на своём месте. */
+export function unshift(mesh, who) {
+  if (!mesh || mesh.destroyed || !poses.get(mesh)?.by.has(who)) return;
+  const p = poseOf(mesh);
+  p.by.delete(who);
+  p.set = put(mesh, p);
+  if (!p.by.size) poses.delete(mesh);
+}
+
+/* ------------------------------ Пол этажа ------------------------------ */
+
+/** Меш картинки пола этажа; картинки нет или она не загружена — null. */
+export function floorPicture(level = canvas.level) {
+  const mesh = level && canvas.primary?.levelTextures?.find((m) => m.name === `Level.${level.index}.background`);
+  return mesh && !mesh.destroyed && mesh.texture?.valid && mesh.texture !== PIXI.Texture.EMPTY ? mesh : null;
+}
+
+/** Есть ли под этажом другой: у верхнего пол только там, где непрозрачна его картинка. */
+export function isUpper(level = canvas.level) {
+  return !!level && [...(canvas.scene?.levels ?? [])].some((l) => l.elevation.base < level.elevation.base);
+}
+
+/* ------------------------------ Видимость ------------------------------ */
+
+/**
+ * Насколько видна картинка тайла: прозрачность из настроек тайла и затухание над фишкой.
+ * Открытую поверхность (крыша над комнатой) ядро прячет в шейдере — спрашиваем отдельно.
+ */
 export function seenAlpha(mesh) {
   const solid = mesh.unoccludedAlpha ?? 1;
-  const fade = mesh._occlusionState?.fade ?? 0;
+  const tile = mesh.object?.document?.documentName === "Tile" ? mesh.object : null;
+  const fade = Math.max(mesh._occlusionState?.fade ?? 0, tile && uncovered(tile) ? 1 : 0);
   return (mesh.alpha ?? 1) * (solid + ((mesh.occludedAlpha ?? solid) - solid) * fade);
 }
 

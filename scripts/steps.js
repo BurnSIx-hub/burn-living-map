@@ -1,12 +1,14 @@
 // Шаги. Токен идёт — у всех за столом звучат шаги по тому, на что он ступает.
 // По чему идёт, решается так, первое найденное:
 //   1. область с поведением «Шаги: поверхность» — ручная разметка важнее всего;
-//   2. области «Wild Canvas»: вода и водопад — вода, болото — грязь, огонь —
+//   2. области «Wild Canvas»: вода, водопад и фонтан — вода, болото — грязь, огонь —
 //      горящая земля; лава шагов не даёт (она гудит сама); вырез (мост) — дерево;
 //   3. сетка поверхностей сцены — флаг `surfaces`, его пишет Картограф при выгрузке:
 //      по букве на клетку;
 //   4. ничего — тишина. Чужую карту без сетки и без областей угадывать не берёмся.
-// Летящий (выше 1 фута или действие «Полёт») и копающий не шагают.
+// Считаются области этажа, по которому токен идёт. Летящий (выше 1 фута над своим
+// полом или действие «Полёт»), копающий и перенесённый не шагают, отмена хода — тоже.
+// Скрытый токен слышит только Мастер.
 //
 // Перенесено из «Location Misc» (footstep-sounds). Прежний ключ поведения
 // `footstep-sounds.surfaceType` Foundry 14 не принимал: тип должен быть объявлен
@@ -21,7 +23,7 @@ const MODULE_ID = "burn-living-map";
 const BEHAVIOR_TYPE = `${MODULE_ID}.surface`;
 const DIR = `modules/${MODULE_ID}/sounds/steps`;
 
-const LIVE_SURFACE = { water: "water", waterfall: "water", swamp: "mud", fire: "fire", cut: "wood" };
+const LIVE_SURFACE = { water: "water", waterfall: "water", fountain: "water", swamp: "mud", fire: "fire", cut: "wood" };
 /** Буквы сетки Картографа. */
 const LETTERS = { w: "water", m: "mud", e: "metal", n: "snow", g: "gravel", k: "creaky_wood", o: "wood", s: "stone", a: "sand", r: "grass", d: "dirt" };
 
@@ -52,11 +54,6 @@ const COOLDOWN_MS = 200;
 
 const order = {};
 const lockUntil = new Map();
-/**
- * Где токен стоял до этого переноса. Когда приходит `updateToken`, в документе уже
- * новое место (Foundry двигает его ещё при перетаскивании), поэтому прежнее — своё.
- */
-const lastPos = new Map();
 
 /* ------------------------------ Поведение области ------------------------------ */
 
@@ -75,7 +72,8 @@ class FootstepSurfaceBehaviorData extends foundry.data.regionBehaviors.RegionBeh
 /* ------------------------------ Звук ------------------------------ */
 
 async function play(surface, rate = 1, entry = false) {
-  if (!opt("enabled") || !opt("footsteps")) return;
+  // До первого щелчка браузер держит звук: шаги копились бы и прозвучали разом.
+  if (!opt("enabled") || !opt("footsteps") || game.audio.locked) return;
   if (SYNTH.has(surface)) return playSynth(surface, { rate, entry });
   const kind = SOUND_FILES[surface] ? surface : STAND_IN[surface];
   const files = SOUND_FILES[kind];
@@ -83,35 +81,35 @@ async function play(surface, rate = 1, entry = false) {
   const k = (order[kind] = ((order[kind] ?? -1) + 1) % files.length);
   const file = (entry && ENTRY_FILES[kind]) || files[k];
   const sound = await game.audio.play(`${DIR}/${kind}/${file}`, { volume: 1, loop: false, context: game.audio.environment });
-  if (sound?.node) sound.node.playbackRate.value = rate;
+  if (sound?.sourceNode?.playbackRate) sound.sourceNode.playbackRate.value = rate;
 }
 
 /* ------------------------------ По чему идёт ------------------------------ */
 
-function inside(region, p) {
+function inside(region, p, level) {
   try {
-    return region.polygonTree?.testPoint(p) ?? false;
+    return (!level || region.includedInLevel(level)) && (region.polygonTree?.testPoint(p) ?? false);
   } catch {
     return false;
   }
 }
 
 /** Ручная разметка: поведение «Шаги: поверхность». */
-function marked(scene, p) {
+function marked(scene, p, level) {
   for (const region of scene.regions) {
     const b = region.behaviors.find((x) => x.type === BEHAVIOR_TYPE && !x.disabled);
-    if (b && inside(region, p)) return b.system.surfaceType;
+    if (b && inside(region, p, level)) return b.system.surfaceType;
   }
   return undefined;
 }
 
 /** Области «Wild Canvas». Лава — `null`: там тихо, а не «смотри дальше». */
-function living(scene, p) {
+function living(scene, p, level) {
   let found;
   for (const region of scene.regions) {
     const e = effectsOf(region).map((s) => s.effect).sort((a, b) => (b === "cut") - (a === "cut")).find((x) => x in LIVE_SURFACE || x === "lava");
     if (!e) continue;
-    if (!inside(region, p)) continue;
+    if (!inside(region, p, level)) continue;
     // Мост поверх воды — дерево, что бы ни было под ним.
     if (e === "cut") return LIVE_SURFACE.cut;
     found ??= e === "lava" ? null : LIVE_SURFACE[e];
@@ -119,9 +117,13 @@ function living(scene, p) {
   return found;
 }
 
-/** Сетка Картографа: буква клетки под точкой. */
-function gridded(scene, p) {
-  const s = scene.flags?.[MODULE_ID]?.surfaces;
+/**
+ * Сетка Картографа: буква клетки под точкой. У многоэтажной сцены — своя на этаж (`levels`);
+ * у одноэтажной `levels` — остаток прежней выгрузки, когда этажей было больше.
+ */
+function gridded(scene, p, level) {
+  const all = scene.flags?.[MODULE_ID]?.surfaces;
+  const s = all?.levels && scene.levels.size > 1 ? all.levels[level] : all;
   if (!s?.cells || !s.w) return undefined;
   const r = canvas.dimensions.sceneRect;
   const g = canvas.grid.size;
@@ -130,45 +132,55 @@ function gridded(scene, p) {
   return LETTERS[s.cells[y * s.w + x]] ?? null;
 }
 
-export function surfaceUnder(scene, p) {
-  const own = marked(scene, p);
+export function surfaceUnder(scene, p, level = canvas.level?.id) {
+  const own = marked(scene, p, level);
   if (own !== undefined) return own;
-  const live = living(scene, p);
+  const live = living(scene, p, level);
   if (live !== undefined) return live;
-  return gridded(scene, p) ?? null;
+  return gridded(scene, p, level) ?? null;
 }
 
 /* ------------------------------ Шаг ------------------------------ */
 
-function onMove(doc, changes) {
-  if (!("x" in changes) && !("y" in changes)) return;
+/** Идёт ли токен ногами: не летит, не копает, не перенесён; высота — над полом своего этажа. */
+function afoot(scene, { action, elevation, level }) {
+  if (action === "fly" || action === "burrow" || CONFIG.Token.movement.actions[action]?.teleport) return false;
+  const floor = scene.levels?.get(level)?.elevation.base;
+  return (elevation ?? 0) - (Number.isFinite(floor) ? floor : 0) <= 1;
+}
+
+function onMove(doc, movement) {
   const scene = doc.parent;
-  if (!scene || scene !== canvas.scene) return;
-  const now = { x: doc.x, y: doc.y };
-  // Прежнее место — из своей таблицы, и сразу запомнить новое. До проверки паузы:
-  // иначе шаг в паузе пропадал, и всплеск звучал на втором шаге в воде.
-  const before = lastPos.get(doc.id);
-  lastPos.set(doc.id, { ...now });
+  if (!scene || scene !== canvas.scene || movement.method === "undo") return;
+  if (doc.hidden && !game.user.isGM) return;
   const t = Date.now();
   if (t < (lockUntil.get(doc.id) ?? 0)) return;
-  // Летит или копает — шагов нет.
-  const action = doc.movementAction;
-  if ((doc.elevation ?? 0) > 1 || action === "fly" || action === "burrow") return;
 
+  // Путь по точкам, как его прошёл токен, — длина в клетках по большей из осей.
   const g = scene.grid?.size ?? 100;
-  const center = (q) => ({ x: q.x + (doc.width * g) / 2, y: q.y + (doc.height * g) / 2 });
-  const under = (q) => surfaceUnder(scene, center(q));
-  let cells = 1;
-  if (before) cells = Math.min(20, Math.max(1, Math.round(Math.max(Math.abs(now.x - before.x), Math.abs(now.y - before.y)) / g)));
+  const path = [];
+  let from = movement.origin, length = 0;
+  for (const to of movement.passed?.waypoints ?? []) {
+    const len = Math.max(Math.abs(to.x - from.x), Math.abs(to.y - from.y)) / g;
+    if (len > 0) path.push({ from, to, len, at: length });
+    length += len;
+    from = to;
+  }
+  if (!path.length) return;
+  const under = (q, level) => surfaceUnder(scene, { x: q.x + (doc.width * g) / 2, y: q.y + (doc.height * g) / 2 }, level);
+  const cells = Math.min(20, Math.max(1, Math.round(length)));
   // Поверхность под каждым шагом пути, а не одна на весь перенос: протяжка с
   // берега в воду шлёпает по воде только с той клетки, где вода началась.
-  const at = (k) => (before ? { x: before.x + (now.x - before.x) * k, y: before.y + (now.y - before.y) * k } : now);
-  let prev = before ? under(before) : null;
+  let prev = under(movement.origin, movement.origin.level ?? doc.level);
   const steps = [];
-  for (let i = 0; i < cells; i++) {
-    const here = under(at((i + 1) / cells));
+  for (let i = 1; i <= cells; i++) {
+    const s = (length * i) / cells;
+    const { from: a, to: b, len, at } = path.find((p) => s <= p.at + p.len + 1e-6) ?? path.at(-1);
+    const k = Math.min(1, (s - at) / len);
+    const level = b.level ?? doc.level;
+    const here = under({ x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k }, level);
     // Шаг из размеченного на неразмеченное (из воды на берег) ещё звучит прежним.
-    const sound = here ?? prev;
+    const sound = afoot(scene, { action: b.action, elevation: b.elevation, level }) ? here ?? prev : null;
     const entry = !!here && here !== prev && HAS_ENTRY.has(here);
     steps.push({ sound, entry });
     prev = here;
@@ -193,14 +205,6 @@ export function registerSteps() {
     name: "BLM.Setting.footsteps", hint: "BLM.Setting.footstepsHint",
     scope: "client", config: true, type: Boolean, default: true
   });
-  Hooks.on("canvasReady", () => {
-    lastPos.clear();
-    for (const t of canvas.tokens.placeables) lastPos.set(t.id, { x: t.document.x, y: t.document.y });
-  });
-  Hooks.on("createToken", (doc) => lastPos.set(doc.id, { x: doc.x, y: doc.y }));
-  Hooks.on("deleteToken", (doc) => {
-    lastPos.delete(doc.id);
-    lockUntil.delete(doc.id);
-  });
-  Hooks.on("updateToken", onMove);
+  Hooks.on("deleteToken", (doc) => lockUntil.delete(doc.id));
+  Hooks.on("moveToken", onMove);
 }

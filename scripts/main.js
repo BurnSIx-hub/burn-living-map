@@ -1,16 +1,16 @@
 import { VERT, FRAG, EFFECTS, SPEED } from "./shaders.js";
 import { registerWind, rebuildWind } from "./wind.js";
-import { registerParticles, rebuildParticles } from "./particles.js";
+import { registerParticles, rebuildParticles, forgetParticles } from "./particles.js";
 import { registerAmbience, rebuildAmbience, soundField, sounding } from "./ambience.js";
-import { registerBehaviors, effectsOf, migrateScene, FX_TYPE, LOOKS, LOOK_EFFECTS, CUT } from "./fx.js";
+import { registerBehaviors, effectsOf, laidOn, migrateScene, onReveal, settleFlow, FX_TYPE, LOOKS, LOOK_EFFECTS, CUT } from "./fx.js";
 import { rebuildClouds } from "./clouds.js";
-import { registerWeather, rebuildWeather, driftSheet } from "./weather.js";
+import { registerWeather, rebuildWeather, driftSheet, forgetDrifts } from "./weather.js";
 import { registerRing, openRing, closeRing } from "./ring.js";
-import { registerBurrows, drawBurrows, clearBurrows } from "./burrow.js";
+import { registerBurrows, drawBurrows, clearBurrows, clearPits } from "./burrow.js";
 import { registerSteps, surfaceUnder } from "./steps.js";
 import { registerBlaze, rebuildBlaze, heatOf } from "./blaze.js";
 import { registerFirelight, resizeFirelights } from "./firelight.js";
-import { registerRoofs } from "./roofs.js";
+import { registerRoofs, rebuildRoofs } from "./roofs.js";
 import { registerMachines, rebuildMachines } from "./machines.js";
 import { registerHover, rebuildHover } from "./hover.js";
 import { registerAfloat, rebuildAfloat } from "./afloat.js";
@@ -24,8 +24,9 @@ import { RIFT, riftUniforms, openness, riftApi } from "./rift.js";
 import { makeCampfire, lookCampfire, tickCampfire, dropCampfire, campfireFailed } from "./campfire.js";
 import { makeWildfire, lookWildfire, tickWildfire, wildfireFailed } from "./wildfire.js";
 import { takeSettings, openPanel, WildCanvasPanel } from "./panel.js";
-import { simTime, once } from "./clock.js";
-import { opt, watchSettings } from "./settings.js";
+import { simTime, once, STEP } from "./clock.js";
+import { opt, takeOff, tryOn, watchSettings } from "./settings.js";
+import { floorPicture, isUpper, onScreen, registerResize } from "./tiles.js";
 
 // 🔥 Wild Canvas. Область сцены с поведением «Эффект Wild Canvas» (fx.js)
 // оживает: поверх картинки ложится меш с шейдером эффекта. Меш живёт в
@@ -43,18 +44,22 @@ const loc = (k) => game.i18n.localize(`BLM.${k}`);
 const MASK_SCALE = 0.125;
 /** Вырез чёткий, поэтому подробнее маски. */
 const CUT_SCALE = 0.25;
-/** Дым тянется за область на столько клеток и идёт поверх токенов. */
+/** Дым тянется за область на столько клеток (у широкого огня дальше) и идёт поверх токенов. */
 const SMOKE_REACH = 9;
 const ABOVE_TOKENS = 800;
 /** Сразу над тайлами (500), ниже токенов (700): фонтан нарисован тайлом. */
 const FOUNTAIN_LAYER = 510;
+/** Что поверх чего, когда области наложены: снизу вверх. Одинаковые — по порядку на сцене. */
+const ORDER = ["water", "lava", "swamp", "waterfall", "neon", RIFT, "fog"];
+/** Часы зоны не копим без конца: у больших чисел шейдеру не хватает точности. Секунды. */
+const CLOCK_REST = 1800, CLOCK_MAX = 14400;
 
 /** Ключ — uuid поведения. @type {Map<string, {spec: object, region: Region, mesh: PIXI.Mesh, mask: PIXI.RenderTexture, cut: PIXI.RenderTexture, clock: number}>} */
 const zones = new Map();
 let ticking = false;
 
-/** Значения ползунков до сохранения: `world` — окно настроек, `regions` — окна поведений (по uuid). */
-const preview = { world: {}, regions: {} };
+/** Значения ползунков до сохранения из окон поведений, по uuid. У окна настроек — `tryOn`. */
+const preview = {};
 
 /* ------------------------------ Настройки ------------------------------ */
 
@@ -62,7 +67,7 @@ Hooks.once("init", () => {
   game.settings.register(MODULE_ID, "enabled", {
     name: "BLM.Setting.Enabled", hint: "BLM.Setting.EnabledHint",
     scope: "client", config: true, type: Boolean, default: true,
-    onChange: () => { rebuild(); rebuildWind(); rebuildParticles(); rebuildAmbience(); rebuildClouds(); rebuildWeather(); drawBurrows(); rebuildBlaze(); rebuildMachines(); rebuildHover(); rebuildAfloat(); rebuildShadows(); rebuildMotion(); rebuildChimneys(); rebuildSpeakers(); }
+    onChange: () => { redraw(); rebuildAmbience(); }
   });
   game.settings.register(MODULE_ID, "strength", {
     name: "BLM.Setting.Strength", hint: "BLM.Setting.StrengthHint",
@@ -112,6 +117,8 @@ Hooks.once("init", () => {
   registerSpeakers();
   // Сливы крыш под дождём: вода по лотку, струя в воронку (см. scupper.js).
   registerScuppers();
+  // Сцену растянули: рельсы, трубы, сливы и норы — вместе с ней (см. tiles.js).
+  registerResize();
   // Дым из труб на крышах: клубы по ветру, гаснут вместе с крышей (см. chimneys.js).
   registerChimneys();
   // Мир Boundless: его кроны и дома — свои меши, не тайлы (см. boundless.js).
@@ -139,6 +146,7 @@ Hooks.once("init", () => {
 });
 
 Hooks.once("ready", () => {
+  settleFlow().catch((err) => console.warn(`${MODULE_ID} | could not move the old flow settings to regions`, err));
   game.modules.get(MODULE_ID).api = { rebuildMachines, rebuildHover, rebuildAfloat, rebuildMotion, motionStatus, rebuildScuppers, rebuildChimneys, rebuildSpeakers, speakerSource, rebuild, rebuildWind, rebuildParticles, rebuildWeather, rebuildBlaze, driftSheet, clearBurrows, surfaceUnder, status, sounding, EFFECTS, rift: riftApi, openRing, closeRing };
   Hooks.callAll("hubRegisterTile", {
     moduleId: MODULE_ID,
@@ -150,14 +158,35 @@ Hooks.once("ready", () => {
 
 /* ------------------------------ Холст ------------------------------ */
 
+/** Собрать заново всё, что модуль рисует. */
+function redraw() {
+  const all = [rebuild, rebuildWind, rebuildParticles, rebuildClouds, rebuildWeather, drawBurrows, rebuildBlaze, rebuildMachines, rebuildHover, rebuildAfloat, rebuildShadows, rebuildMotion, rebuildChimneys, () => rebuildScuppers(true), rebuildSpeakers, rebuildRoofs];
+  for (const build of all) build();
+}
+
+// Видеодрайвер сбросился: PIXI сам загружает заново картинки из файлов, а нарисованное в
+// памяти видеокарты (маски, запечённые тени, листья) остаётся пустым.
+Hooks.once("canvasReady", () => canvas.app.view.addEventListener("webglcontextrestored", () => setTimeout(() => {
+  forgetDrifts();
+  forgetParticles();
+  clearPits();
+  redraw();
+}, 0)));
+
 Hooks.on("canvasReady", () => {
   rebuild();
   // Старые пометки областей — в поведения; пересборку дадут хуки поведений.
   migrateScene(canvas.scene);
 });
 Hooks.on("canvasTearDown", () => clear());
-/** Пересборка одна на пачку правок. */
-const again = once(() => rebuild());
+/** Тронутые области: пересобираются только они и одним заходом на пачку правок. */
+const touched = new Set();
+const run = once(() => {
+  const regions = new Set(touched);
+  touched.clear();
+  rebuild(regions);
+});
+const again = (region) => { touched.add(region); run(); };
 
 /** Области с вырезами, что вошли в последнюю сборку. */
 let cutting = [];
@@ -167,29 +196,30 @@ let cutting = [];
  * токенов в Foundry 14 — тоже области, и двигаются они с каждым шагом.
  */
 function ours(region) {
-  if (effectsOf(region).length || cutting.includes(region)) return true;
+  if (laidOn(region).length || cutting.includes(region)) return true;
   for (const zone of zones.values()) if (zone.region === region) return true;
   return false;
 }
 
 /** Правки области, от которых меняется рисунок. */
-const SHAPING = ["shapes", "levels", "restriction", "_shapeConstraints"];
+const SHAPING = ["shapes", "levels", "restriction", "_shapeConstraints", "hidden", "attachment"];
 
 for (const hook of ["createRegion", "updateRegion", "deleteRegion"]) {
   Hooks.on(hook, (region, changes) => {
     if (region.parent !== canvas.scene || !ours(region)) return;
     const flags = changes?.flags?.[MODULE_ID];
-    if (hook !== "updateRegion" || SHAPING.some((k) => k in changes) || flags && ("effect" in flags || "-=effect" in flags)) again();
+    if (hook !== "updateRegion" || SHAPING.some((k) => k in changes) || flags && ("effect" in flags || "-=effect" in flags)) again(region);
     else if (flags) refreshLooks();
   });
 }
+onReveal((region) => { if (ours(region)) again(region); });
 
 for (const hook of ["createRegionBehavior", "updateRegionBehavior", "deleteRegionBehavior"]) {
   Hooks.on(hook, (behavior, changes) => {
     if (behavior.type !== FX_TYPE || behavior.parent?.parent !== canvas.scene) return;
     // Поменялись только ползунки — пересобирать незачем.
     if (hook === "updateRegionBehavior" && !("effect" in (changes.system ?? {})) && !("disabled" in changes)) refreshLooks();
-    else again();
+    else again(behavior.parent);
   });
 }
 
@@ -239,8 +269,10 @@ function status() {
   return report;
 }
 
-function clear() {
-  for (const { mesh, glow, mask, cut, camp, wild, wide, floor } of zones.values()) {
+function clear(only = null) {
+  for (const [id, { region, mesh, glow, mask, cut, camp, wild, wide }] of zones) {
+    if (only && !only.has(region)) continue;
+    zones.delete(id);
     if (camp) dropCampfire(camp);
     if (wild) dropCampfire(wild);
     wide?.destroy(true);
@@ -248,28 +280,27 @@ function clear() {
     if (!mesh.destroyed) mesh.destroy();
     mask.destroy(true);
     if (cut !== PIXI.Texture.EMPTY) cut.destroy(true);
-    // Картинка фона общая, а обёртка — своя: без этого она навсегда остаётся у фона в подписчиках.
-    floor?.destroy(false);
   }
-  zones.clear();
 }
 
-function rebuild() {
+/** Собрать области: все или только тронутые. Тронут вырез — все: он режет чужие. */
+function rebuild(only = null) {
+  const regions = canvas.scene?.regions.contents ?? [];
+  const cuts = regions.filter((r) => effectsOf(r).some((s) => s.effect === CUT));
+  if (only && [...only].some((r) => cuts.includes(r) || cutting.includes(r))) only = null;
   // Часы зон переживают пересборку: соседняя область не дёргает чужую анимацию.
   const clocks = new Map([...zones].map(([id, zone]) => [id, zone.clock]));
-  clear();
+  clear(only);
   cutting = [];
   if (!canvas.ready || !canvas.scene || !canvas.primary) return;
   if (!opt("enabled")) return;
-  const specs = canvas.scene.regions.contents.flatMap(effectsOf);
-  const cuts = [...new Set(specs.filter((s) => s.effect === CUT).map((s) => s.region))];
   cutting = cuts;
-  for (const spec of specs) {
+  for (const spec of regions.flatMap((r) => (only && !only.has(r) ? [] : effectsOf(r)))) {
     const { region, effect } = spec;
     if (!EFFECTS.includes(effect)) continue;
     try {
       if (!compiles(effect)) continue;
-      const zone = makeZone(spec, cuts);
+      const zone = makeZone(spec, cuts, regions.indexOf(region));
       if (!zone) continue;
       zone.clock = clocks.get(spec.id) ?? zone.clock;
       zones.set(spec.id, zone);
@@ -286,19 +317,19 @@ function rebuild() {
 }
 
 /**
- * Уровень области: тот, что на экране, если область на нём, иначе первый из её уровней.
- * Без уровней — первый уровень сцены. Смену уровня Foundry проводит через перерисовку холста.
+ * Уровень области: тот, что на экране, если область на нём (без уровней — на всех), иначе
+ * первый из её уровней. Смену уровня Foundry проводит через перерисовку холста.
  */
 function levelOf(region) {
-  const ids = region.levels ? [...region.levels] : [];
-  if (canvas.level && ids.includes(canvas.level.id)) return canvas.level;
-  return (ids.length ? canvas.scene.levels.get(ids[0]) : null) ?? canvas.scene.firstLevel ?? null;
+  const ids = [...region.levels];
+  if (canvas.level && (!ids.length || ids.includes(canvas.level.id))) return canvas.level;
+  return canvas.scene.levels.get(ids[0]) ?? canvas.scene.firstLevel ?? null;
 }
 
 /** Настройка мира, умноженная на ползунок эффекта. Старая галочка рыбок — true или false. */
 function look(spec, key) {
-  const own = preview.regions[spec.id]?.[key] ?? spec.f?.[key];
-  const world = preview.world[key] ?? opt(key);
+  const own = preview[spec.id]?.[key] ?? spec.f?.[key];
+  const world = opt(key);
   if (LOOKS.find((l) => l.key === key)?.fixed) return own == null ? world : Number(own);
   return world * (own == null ? 1 : Number(own));
 }
@@ -317,7 +348,7 @@ function fishSeed() {
 /** Форма шейдера для ползунков; скорость идёт в часы зоны, а не сюда. */
 function looksOf(spec) {
   const looks = Object.fromEntries(LOOKS.filter((l) => l.key !== SPEED.key).map(({ key }) => [uniformOf(key), look(spec, key)]));
-  looks.uStrength = preview.world.strength ?? opt("strength");
+  looks.uStrength = opt("strength");
   // Вид рыбы «без рыбы» (последний в списке) гасит рыб, сколько бы их ни было.
   if (looks.uFishKind === 3) looks.uFish = 0;
   if (spec.effect === "waterfall") Object.assign(looks, fallUniforms(spec.region, looks.uFlow));
@@ -358,33 +389,38 @@ function refreshLooks() {
   }
 }
 
-/** Настройка сохранена: её значение теперь настоящее. */
+/** Настройка сохранена. */
 function settled(key) {
-  delete preview.world[key];
   refreshLooks();
   if (key === "spread") resizeFirelights();
 }
 
-function makeZone(spec, cuts) {
+/** Меш эффекта не выходит за край сцены: дальше карты нет. У Boundless края нет. */
+function within(b) {
+  return canvas.scene.flags?.boundless?.enabled ? b : b.clone().fit(canvas.dimensions.sceneRect);
+}
+
+function makeZone(spec, cuts, index) {
   const { region, effect } = spec;
   const tri = region.triangulation;
   if (!tri?.indices?.length) return null;
   const grid = canvas.grid.size;
   // Поля вокруг: размытый край выходит за контур на полклетки.
-  const pad = grid * (effect === "fire" ? SMOKE_REACH : effect === "waterfall" ? 2.5 : effect === "fog" ? 2.2 : effect === RIFT ? 1 : 0.5);
-  const b = region.bounds.clone().pad(pad);
+  const raw = region.bounds;
+  const pad = grid * (effect === "fire" ? SMOKE_REACH + 0.35 * Math.min(raw.width, raw.height) / grid / 2 : effect === "waterfall" ? 2.5 : effect === "fog" ? 2.2 : effect === RIFT ? 1 : 0.5);
+  const b = raw.clone().pad(pad);
+  const at = within(b);
+  if (!(at.width > 0 && at.height > 0)) return null;
   // Туман редеет к краю на клетку: маска размыта шире, рваный край даёт шейдер.
   const mask = drawMask(tri, b, grid, effect === "fog" ? 1.1 : 0.35);
 
   // Меш — прямоугольник с полями; форму даёт маска.
-  const verts = new Float32Array([b.left, b.top, b.right, b.top, b.right, b.bottom, b.left, b.bottom]);
+  const verts = new Float32Array([at.left, at.top, at.right, at.top, at.right, at.bottom, at.left, at.bottom]);
   const geometry = new PIXI.Geometry()
     .addAttribute("aVertexPosition", verts, 2)
     .addIndex(new Uint16Array([0, 1, 2, 0, 2, 3]));
-  const raw = region.bounds;
   const level = levelOf(region);
-  const cut = drawCut(cuts.filter((c) => levelOf(c)?.id === level?.id && c.bounds.intersects(b)), b);
-  const { floor = null, ...map } = MAPPED.has(effect) ? floorUniforms(level) : {};
+  const cut = drawCut(cuts.filter((c) => (!level || c.includedInLevel(level.id)) && c.bounds.intersects(b)), b);
   const shader = PIXI.Shader.from(VERT, FRAG[effect], {
     ...looksOf(spec),
     uCamp: 0,
@@ -407,14 +443,14 @@ function makeZone(spec, cuts) {
     ...(effect === RIFT ? riftUniforms(region, grid) : {}),
     // Вода и лава берут картинку пола: вода её преломляет и несёт, у лавы светятся
     // её трещины (см. shaders.js).
-    ...map
+    ...(MAPPED.has(effect) ? floorUniforms(level) : {})
   });
   const mesh = new PIXI.Mesh(geometry, shader);
   mesh.name = `${MODULE_ID}.${spec.id}`;
   mesh.elevation = level?.elevation.base ?? 0;
   // Фонтан Картографа — тайл (слой тайлов 500): эффект под ним был не виден совсем.
   mesh.sortLayer = effect === "fire" ? ABOVE_TOKENS : effect === "fountain" ? FOUNTAIN_LAYER : 1;
-  mesh.sort = 0;
+  mesh.sort = Math.max(0, ORDER.indexOf(effect)) + index / 1e6;
   mesh.eventMode = "none";
   mesh.blmLevel = level;
   canvas.primary.addChild(mesh);
@@ -429,7 +465,7 @@ function makeZone(spec, cuts) {
     glow.visible = false;
     canvas.environment.addChild(glow);
   }
-  const zone = { spec, region, effect, mesh, glow, mask, cut, floor, camp: null, wild: null, wide: null, speed: look(spec, SPEED.key), clock: simTime() % 3600 };
+  const zone = { spec, region, effect, mesh, glow, mask, cut, at, camp: null, wild: null, wide: null, speed: look(spec, SPEED.key), clock: simTime() % CLOCK_REST };
   if (effect === "fire") zone.hearth = { level, tri, bounds: b, raw, grid };
   return zone;
 }
@@ -447,7 +483,7 @@ function kindle(zone) {
   if (zone.waiting === wild) return;
   zone.waiting = wild;
   const { level, tri, bounds, raw, grid } = zone.hearth;
-  const opts = { level, tri, cut: zone.cut, mask: zone.mask, bounds, raw, center: raw.center, radius: Math.min(raw.width, raw.height) / grid / 2, grid, looks: looksOf(zone.spec) };
+  const opts = { level, tri, cut: zone.cut, mask: zone.mask, bounds, raw, within, center: raw.center, radius: Math.min(raw.width, raw.height) / grid / 2, grid, looks: looksOf(zone.spec) };
   const again = () => { zone.waiting = null; };
   if (wild) {
     zone.wide ??= drawMask(tri, bounds, grid, 0.95);
@@ -461,32 +497,20 @@ const GLOWING = new Set(["lava", "fire", RIFT, "neon"]);
 const MAPPED = new Set(["water", "lava"]);
 
 /**
- * Картинка пола уровня: загруженная текстура фона и где она лежит, в точках сцены.
- * Нет фона (Boundless, сцена без картинки) или не загружен — `uHasMap` 0, шейдер
- * обходится без неё.
+ * Картинка пола уровня: текстура фона, как она лежит на сцене (сдвиг, размер, поворот,
+ * отражение) и её оттенок. Нет фона (Boundless, сцена без картинки) или не загружен —
+ * `uHasMap` 0, шейдер обходится без неё.
  */
 function floorUniforms(level) {
-  const bottoms = [...(canvas.scene?.levels ?? [])].map((l) => l.elevation.base);
-  const uUpper = level && bottoms.length > 1 && level.elevation.base > Math.min(...bottoms) ? 1 : 0;
-  return { ...floorMap(level), uUpper };
-}
-
-function floorMap(level) {
-  const none = { floor: null, uMap: PIXI.Texture.EMPTY, uMapRect: new Float32Array([0, 0, 1, 1]), uHasMap: 0 };
-  try {
-    const src = level?.background?.src ?? canvas.scene?.background?.src;
-    const tex = src ? foundry.canvas.getTexture?.(src) : null;
-    if (!tex?.baseTexture?.valid) return none;
-    const mesh = canvas.primary.children.find((c) => c.texture?.baseTexture === tex.baseTexture);
-    const r = canvas.dimensions.sceneRect;
-    const rect = mesh
-      ? [mesh.x - mesh.width * (mesh.anchor?.x ?? 0), mesh.y - mesh.height * (mesh.anchor?.y ?? 0), mesh.width, mesh.height]
-      : [r.x, r.y, r.width, r.height];
-    // `#…` — текстура самого холста, её не трогаем; остальное — своя обёртка (см. clear).
-    return { floor: src[0] === "#" ? null : tex, uMap: tex, uMapRect: new Float32Array(rect), uHasMap: 1 };
-  } catch {
-    return none;
-  }
+  const uUpper = isUpper(level) ? 1 : 0;
+  const mesh = floorPicture(level);
+  if (!mesh) return { uMap: PIXI.Texture.EMPTY, uMapMat: new PIXI.Matrix(), uMapTint: new Float32Array([1, 1, 1]), uHasMap: 0, uUpper };
+  const tex = mesh.texture;
+  mesh.transform.updateLocalTransform();
+  // Точка сцены → точка меша → доля картинки.
+  const uMapMat = mesh.transform.localTransform.clone().invert()
+    .scale(1 / (tex.orig?.width ?? tex.width), 1 / (tex.orig?.height ?? tex.height)).translate(mesh.anchor.x, mesh.anchor.y);
+  return { uMap: tex, uMapMat, uMapTint: new Float32Array(new PIXI.Color(mesh.tint).toRgbArray()), uHasMap: 1, uUpper };
 }
 
 /** Темнота сцены сейчас: 0 — день, 1 — ночь. */
@@ -590,14 +614,19 @@ function tick() {
     ticking = false;
     return;
   }
-  const dt = Math.min(canvas.app.ticker.deltaMS / 1000, 0.25);
+  const dt = Math.min(canvas.app.ticker.deltaMS / 1000, STEP);
   const night = darkness();
   const { width, height } = canvas.app.renderer.screen, depth = canvas.masks?.depth;
   for (const zone of zones.values()) {
     const { mesh, glow, region } = zone;
     if (mesh.destroyed) continue;
     // Часы копят время со своей скоростью, поэтому смена скорости не дёргает картинку.
-    zone.clock = (zone.clock + dt * zone.speed) % 3600;
+    zone.clock += dt * zone.speed;
+    // Сначала — пока области не видно: на глазах картинка дёрнулась бы.
+    if (zone.clock > CLOCK_REST) {
+      const { at } = zone;
+      if (zone.clock > CLOCK_MAX || !onScreen(at.x + at.width / 2, at.y + at.height / 2, Math.hypot(at.width, at.height) / 2)) zone.clock = 0;
+    }
     mesh.shader.uniforms.uTime = zone.clock;
     if (zone.effect === RIFT) mesh.shader.uniforms.uOpen = openness(region);
     // На многоэтажной сцене — только на видимых этажах.
@@ -682,33 +711,33 @@ Hooks.on("renderRegionBehaviorConfig", (app, element) => {
   select.addEventListener("change", show);
   show();
   soundField(app, root, select);
-  live(root, (preview.regions[app.document.uuid] ??= {}));
+  const mine = (preview[app.document.uuid] ??= {});
+  live(root, (name) => name.startsWith("system.") && LOOKS.some((l) => `system.${l.key}` === name), (key, value) => { mine[key] = value; });
 });
 
 Hooks.on("closeRegionBehaviorConfig", (app) => {
   if (app.document?.type !== FX_TYPE) return;
-  delete preview.regions[app.document.uuid];
+  delete preview[app.document.uuid];
   refreshLooks();
 });
 
 // Окно настроек модуля: те же ползунки, видно сразу. Закрыл без сохранения — вернулось как было.
-Hooks.on("renderWildCanvasPanel", (app, element) => live(element, preview.world));
+Hooks.on("renderWildCanvasPanel", (app, element) => live(element, (name) => name.startsWith(`${MODULE_ID}.`), tryOn));
 Hooks.on("closeWildCanvasPanel", () => {
-  for (const key of Object.keys(preview.world)) delete preview.world[key];
+  takeOff();
   refreshLooks();
 });
 
-/** Движение ползунка внутри `root` — сразу в шейдеры. */
-function live(root, into) {
+/** Движение ползунка внутри `root` — сразу на холст: `ours` — наше ли поле, `put` — куда положить. */
+function live(root, ours, put) {
   if (root.dataset.blmLive) return;
   root.dataset.blmLive = "1";
   root.addEventListener("input", (event) => {
     const name = (event.target.closest?.("range-picker") ?? event.target.closest?.("select"))?.getAttribute("name") ?? "";
-    const key = name.split(".").pop();
-    if (!(name.includes(MODULE_ID) || name.startsWith("system.")) || !(key === "strength" || LOOKS.some((l) => l.key === key))) return;
+    if (!ours(name)) return;
     const value = Number(event.target.value);
     if (!Number.isFinite(value)) return;
-    into[key] = value;
+    put(name.split(".").pop(), value);
     refreshLooks();
   }, true);
 }

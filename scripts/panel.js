@@ -58,18 +58,30 @@ export function takeSettings() {
   }
 }
 
-/** Открыть окно; уже открытое — вынести наверх. */
-export function openPanel() {
+/** Открыть окно; уже открытое — развернуть и вынести наверх. */
+export async function openPanel() {
   const open = foundry.applications.instances.get(PANEL_ID);
-  if (open) return open.bringToFront();
+  if (open) {
+    if (open.minimized) await open.maximize();
+    return open.bringToFront();
+  }
   new WildCanvasPanel().render({ force: true });
 }
 
 /** Эффект, который ляжет на следующую нарисованную этим игроком область. */
 let drawing = null;
 
+/**
+ * Нарисована ли область нашим инструментом: один многоугольник без чужих пометок. Области
+ * макросов, заклинаний и вставленные из буфера рядом с рисованием — не наши.
+ */
+function drawn(doc, options) {
+  if (!canvas.regions?.active || game.activeTool !== "polygon" || options.isPaste) return false;
+  return doc.shapes.length === 1 && doc.shapes[0].type === "polygon" && foundry.utils.isEmpty(doc._source.flags);
+}
+
 Hooks.on("preCreateRegion", (doc, data, options, userId) => {
-  if (!drawing || userId !== game.user.id) return;
+  if (!drawing || userId !== game.user.id || !drawn(doc, options)) return;
   const effect = drawing;
   drawing = null;
   const name = loc(`BLM.Effect.${effect}`);
@@ -81,6 +93,23 @@ Hooks.on("preCreateRegion", (doc, data, options, userId) => {
 Hooks.on("renderSceneControls", (controls) => {
   if (drawing && (controls.control?.name !== "regions" || controls.tool?.name !== "polygon")) drawing = null;
 });
+addEventListener("keydown", (event) => {
+  if (!drawing || event.key !== "Escape") return;
+  drawing = null;
+  foundry.applications.instances.get(PANEL_ID)?.maximize();
+}, { capture: true });
+
+/** Сколько на сцене областей с каждым эффектом. */
+function countEffects() {
+  const counts = {};
+  for (const r of canvas.scene?.regions ?? []) for (const { effect } of effectsOf(r)) counts[effect] = (counts[effect] ?? 0) + 1;
+  return counts;
+}
+
+// Область поставили, убрали или сменили ей эффект — счётчики открытого окна новые.
+for (const hook of ["createRegion", "deleteRegion", "createRegionBehavior", "updateRegionBehavior", "deleteRegionBehavior", "canvasReady"]) {
+  Hooks.on(hook, () => foundry.applications.instances.get(PANEL_ID)?.recount());
+}
 
 export class WildCanvasPanel extends ApplicationV2 {
   static DEFAULT_OPTIONS = {
@@ -100,15 +129,14 @@ export class WildCanvasPanel extends ApplicationV2 {
   /** Выбранная вкладка и карточка — переживают перерисовку окна. */
   #tab = "effects";
   #card = "water";
+  /** Что стояло в полях, когда окно открылось: сохраняется только сдвинутое. */
+  #was = new Map();
 
   async _renderHTML() {
     const world = game.user.can("SETTINGS_MODIFY");
     if (!world) this.#tab = "scene";
     const has = (k) => keys.includes(k) && (world || setting(k)?.scope !== CONST.SETTING_SCOPES.WORLD);
-    const counts = {};
-    for (const r of canvas.scene?.regions ?? []) {
-      for (const { effect: e } of effectsOf(r)) counts[e] = (counts[e] ?? 0) + 1;
-    }
+    const counts = countEffects();
     const total = Object.values(counts).reduce((a, b) => a + b, 0);
 
     // Всё, что не разложено ни по карточкам, ни по полосе, — на вкладку «Сцена».
@@ -121,7 +149,7 @@ export class WildCanvasPanel extends ApplicationV2 {
       <a class="blm-card ${c.id === this.#card ? "active" : ""}" data-action="card" data-card="${c.id}"
          data-search="${esc(loc(`BLM.Effect.${c.id}`).toLowerCase())}">
         <img src="modules/${MODULE_ID}/assets/previews/${c.id}.webp" alt="" loading="lazy">
-        ${counts[c.id] ? `<span class="blm-badge">${counts[c.id]}</span>` : ""}
+        <span class="blm-badge" ${counts[c.id] ? "" : "hidden"}>${counts[c.id] ?? 0}</span>
         <span class="blm-card-name">${esc(loc(`BLM.Effect.${c.id}`))}</span>
       </a>`).join("");
 
@@ -172,11 +200,27 @@ export class WildCanvasPanel extends ApplicationV2 {
 
   _replaceHTML(result, content) {
     content.innerHTML = result;
-    // Поиск: прячет карточки, чьё имя не подходит.
-    content.querySelector(".blm-search")?.addEventListener("input", (event) => {
+    // Поиск: прячет карточки, чьё имя не подходит. Enter в нём не сохраняет и не закрывает окно.
+    const search = content.querySelector(".blm-search");
+    search?.addEventListener("input", (event) => {
       const q = event.target.value.trim().toLowerCase();
       for (const card of content.querySelectorAll(".blm-card")) card.hidden = !!q && !card.dataset.search.includes(q);
     });
+    search?.addEventListener("keydown", (event) => { if (event.key === "Enter") event.preventDefault(); });
+    this.#was = values(content);
+  }
+
+  /** Обновить счётчики областей, не трогая ползунков. */
+  recount() {
+    if (!this.rendered) return;
+    const counts = countEffects();
+    for (const card of this.element.querySelectorAll(".blm-card")) {
+      const badge = card.querySelector(".blm-badge"), n = counts[card.dataset.card] ?? 0;
+      badge.textContent = n;
+      badge.hidden = !n;
+    }
+    const total = this.element.querySelector(".blm-count");
+    if (total) total.textContent = game.i18n.format("BLM.Panel.OnScene", { n: Object.values(counts).reduce((a, b) => a + b, 0) });
   }
 
   static #onPage(event, target) {
@@ -206,17 +250,28 @@ export class WildCanvasPanel extends ApplicationV2 {
     ui.notifications.info(game.i18n.format("BLM.Panel.DrawNow", { effect: loc(`BLM.Effect.${drawing}`) }));
   }
 
-  /** Сохранить изменённое: каждая настройка — своим `set`, со своим onChange. */
+  /**
+   * Сохранить сдвинутое в этом окне: каждая настройка — своим `set`, со своим onChange.
+   * Остальное не трогаем: пока окно было открыто, его могли поменять в другом месте (кольцо
+   * погоды, другой Мастер).
+   */
   static async #save(event, form) {
-    for (const k of keys) {
-      const s = setting(k);
-      const el = form.querySelector(`[name="${s?.id}"]`);
-      if (!s || !el) continue;
-      const value = s.type === Boolean ? el.checked : Number(el.value);
-      if (s.type !== Boolean && !Number.isFinite(value)) continue;
-      if (value !== game.settings.get(MODULE_ID, k)) await game.settings.set(MODULE_ID, k, value);
+    for (const [k, value] of values(form)) {
+      if (value !== this.#was.get(k)) await game.settings.set(MODULE_ID, k, value);
     }
   }
+}
+
+/** Значения полей окна: ключ настройки → значение. */
+function values(root) {
+  const out = new Map();
+  for (const k of keys) {
+    const s = setting(k), el = root.querySelector(`[name="${s?.id}"]`);
+    if (!el) continue;
+    const value = s.type === Boolean ? el.checked : Number(el.value);
+    if (s.type === Boolean || Number.isFinite(value)) out.set(k, value);
+  }
+  return out;
 }
 
 function setting(k) {

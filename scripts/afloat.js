@@ -2,19 +2,17 @@
 // щепка) лежит на стоячей воде и едва ходит: дрейф в пару сотых клетки и поворот
 // на пару градусов, у каждого тайла в своём ритме.
 //
-// Документ тайла не меняется: покачивает каждый игрок у себя. Foundry сам ставит
-// мешу позицию и поворот (только при правке тайла) — замечаем это по расхождению
-// с тем, что ставили сами, и берём новое за основу (как у парения, см. hover.js).
+// Документ тайла не меняется: покачивает каждый игрок у себя, меш двигает `shift` (tiles.js).
 //
 // Число в пометке — сила: 1 — лист бумаги на стоячей воде, больше — заметнее.
 
 import { simTime } from "./clock.js";
-import { watchTiles } from "./tiles.js";
+import { shift, unshift, watchTiles } from "./tiles.js";
 import { opt } from "./settings.js";
 
 const MODULE_ID = "burn-living-map";
 
-/** @type {Map<string, {tile: Tile, amp: number, phase: number, base: object|null, set: object|null}>} */
+/** @type {Map<string, {tile: Tile, amp: number, phase: number}>} */
 const floaters = new Map();
 let ticking = false;
 
@@ -36,12 +34,7 @@ function hash(s) {
 function settle(id) {
   const s = floaters.get(id);
   if (!s) return;
-  const mesh = s.tile.mesh;
-  if (mesh && !mesh.destroyed && s.base && s.set) {
-    // Вернуть меш туда, где его поставил Foundry, если с тех пор его не трогал.
-    if (mesh.position.x === s.set.x && mesh.position.y === s.set.y) mesh.position.set(s.base.x, s.base.y);
-    if (mesh.rotation === s.set.r) mesh.rotation = s.base.r;
-  }
+  unshift(s.tile.mesh, "afloat");
   floaters.delete(id);
 }
 
@@ -59,7 +52,7 @@ export function rebuildAfloat() {
 export function addAfloat(tile) {
   const amp = afloatOf(tile.document);
   if (!amp || !tile.mesh || floaters.has(tile.id) || !canvas.ready || !opt("enabled")) return;
-  floaters.set(tile.id, { tile, amp, phase: hash(tile.id) * 100, base: null, set: null });
+  floaters.set(tile.id, { tile, amp, phase: hash(tile.id) * 100 });
   if (!ticking) {
     canvas.app.ticker.add(bob);
     ticking = true;
@@ -80,18 +73,12 @@ function bob() {
   for (const s of floaters.values()) {
     const mesh = s.tile.mesh;
     if (!mesh || mesh.destroyed) continue;
-    // Foundry переставил меш (правка тайла) — это новая основа.
-    if (!s.set || mesh.position.x !== s.set.x || mesh.position.y !== s.set.y) s.base = { ...(s.base ?? {}), x: mesh.position.x, y: mesh.position.y };
-    if (!s.set || mesh.rotation !== s.set.r) s.base = { ...s.base, r: mesh.rotation };
-    const b = s.base, k = s.amp, p = s.phase;
+    const k = s.amp, p = s.phase;
     // Два несовпадающих ритма на каждую ось: движение не повторяется на глаз.
-    const dx = grid * k * (0.028 * Math.sin(t * 0.47 + p * 1.7) + 0.011 * Math.sin(t * 1.13 + p));
-    const dy = grid * k * (0.024 * Math.sin(t * 0.39 + p * 0.9) + 0.010 * Math.sin(t * 0.97 + p * 2.1));
+    const x = grid * k * (0.028 * Math.sin(t * 0.47 + p * 1.7) + 0.011 * Math.sin(t * 1.13 + p));
+    const y = grid * k * (0.024 * Math.sin(t * 0.39 + p * 0.9) + 0.010 * Math.sin(t * 0.97 + p * 2.1));
     const turn = k * (0.05 * Math.sin(t * 0.33 + p * 3.1) + 0.018 * Math.sin(t * 0.81 + p * 1.3));
-    const x = b.x + dx, y = b.y + dy, r = b.r + turn;
-    mesh.position.set(x, y);
-    mesh.rotation = r;
-    s.set = { x, y, r };
+    shift(mesh, "afloat", { x, y, turn });
   }
 }
 

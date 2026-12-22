@@ -11,7 +11,8 @@ the map image on every player's screen:
 - **fog** — slowly drifting wisps;
 - **fire and smoke** — a campfire seen from above: the flame is frames of a gas simulation with hot gas and a halo around it and embers glowing below; logs pop with a burst of sparks, coals crackle; hot air shimmers and bends everything under it — floor, tiles, tokens (except in Foundry's low performance mode); smoke drifts with the wind. Sliders: Flame, Air distortion, Sparks, Smoke; Hearth is either on the map or its own (stones, logs, coals). The "Wildfire" slider: 0 is a campfire in the middle of the region, from 0.5 up the whole region burns: flames of a second simulation over the area with a ragged edge, scorched ground and glowing embers below, more bald patches closer to 0.5; flames are thinner over tokens. At night the fire lights the ground around it. A regular Foundry light source is placed along with the fire: it follows the region, goes out and is deleted with the fire, and its position, colour and radius can be changed. If a lamp already burns at that spot, no second light is placed;
 - **waterfall** — streams run along the region's "Direction" (90° is down), foam churns at the bottom edge, mist creeps past it and spray flickers; louder than a stream and heard four squares away;
-- **fountain** — for a round fountain in three bowls (Kartograf's built-in one): a low jet with drops in the middle, water spills over each rim with foam below, rings spread from the middle to the edge; babbles three squares away;
+- **fountain** — for a round fountain in three bowls (Kartograf's built-in one): a low jet with drops in the middle, water spills over each rim with foam below, rings spread from the middle to the edge; babbles three squares away; a token stepping into a bowl splashes;
+- **neon floor seams** — for tiles with neon seams: light glows along the lines of the scene's square grid, and pulses with a tail run along some of them. Colour: cyan, magenta or amber. On a hex grid the seams stay square;
 - **wind in the crowns** — tree crowns (tiles) sway, gusts roll through the forest;
 - **ship underway** — water has "Current" and "Current direction": the ship stands still, tokens walk the deck, and the water runs past the hull. The pattern and whitecaps drift, foam piles up at the bow, a churned wake and diverging arms trail behind the stern. The hole in the water region is the hull (Kartograf cuts water out under the deck and walls). Bottom glints and fish fade out underway — there is no bottom to see at sea;
 - **hammocks** — sway with the ship's roll: the hooks on the posts stay put, the canvas swings from side to side, all hammocks nearly in step. The tile flag `swing` holds the hook ends as fractions of the image from its middle; Kartograf sets it on hammocks itself;
@@ -79,11 +80,11 @@ Foundry lighting, so it shows at night too, and fog of war hides it.
 
 The GM presses **T** away from tokens (over a token T still targets it; rebind in "Configure Controls") and a ring opens under the cursor. Time of day sits at the top; clear, clouds, fog, rain, storm, snow and wind go around it. Hover a sector for its name.
 
-- **Time of day** — an ordinary clock face: drag the hand or scroll the wheel (5-minute steps by mouse, 15 by wheel). The sky band around the edge shows which half of the day it is: it runs clockwise from the mark at 12, with a sunrise or sunset icon at 6. Time sets the scene darkness: light by day, dusk from 17:30 to 20:30, dawn from 5:00 to 7:30. The ring does not touch Foundry world time.
-- **Weather** — a strength scale from 0 to 100 %. Rain, storm, snow and fog are the scene's core weather, and strength dims it; 0 % removes it. Clouds are Wild Canvas cloud shadows, wind is the wind in the treetops.
+- **Time of day** — an ordinary clock face: drag the hand or scroll the wheel (5-minute steps by mouse, 15 by wheel). The sky band around the edge shows which half of the day it is: it runs clockwise from the mark at 12, with a sunrise or sunset icon at 6. Time sets the scene darkness: light by day, dusk from 17:30 to 20:30, dawn from 5:00 to 7:30. The ring does not touch Foundry world time. If the scene darkness is locked, the time does not change.
+- **Weather** — a strength scale from 0 to 100 %. Rain, storm, snow and fog are the scene's core weather, and strength dims it; 0 % removes it. Puddles, water from roof scuppers and snow drifts weaken with it. Another weather picked in the scene window starts at full strength. Clouds are Wild Canvas cloud shadows, wind is the wind in the treetops.
 - **Clear** — one click removes weather and clouds.
 
-Everything is saved to the scene, so players see the same. Close it with T again, Esc or a click outside the ring. The clock format (23:00 or 11:00 PM) is in the Wild Canvas window, Scene tab.
+Time, weather and clouds are saved to the scene, and the wind is shared by all scenes of the world; players see the same. Close it with T again, Esc or a click outside the ring. The clock format (23:00 or 11:00 PM) is in the Wild Canvas window, Scene tab.
 
 ## Weather on the ground
 
@@ -98,8 +99,10 @@ Nothing appears under roofs (tiles that block weather), in water, lava or swamp.
 
 A roof is a tile with fade occlusion and a light or weather restriction (the way the
 Kartograf exports them). A roof whose edge a token can see is shown whole from the
-street: house walls no longer hide it in fog. You cannot look under it: tokens and doors
-inside are still seen only along a real line of sight. Door leaves lie on the ground,
+street: house walls no longer hide it in fog. Once the street at its edge is explored, the
+closed roof stays on the map dimmed, while the rooms under it stay unexplored until
+someone goes in. You cannot look under it: tokens and doors
+inside are still seen only along a real line of sight. Door leaves lie on the floor of their level,
 under roofs, and a door icon under an opaque roof is hidden from everyone, the GM too.
 Doors in outer walls stay visible. On the Walls layer all icons show.
 Only the opaque part of the picture is revealed: the clear corners of a tent, the notch of an
@@ -139,11 +142,11 @@ From the console or your own macro: `game.modules.get("burn-living-map").api.rif
 When a token walks, everyone hears footsteps on what it steps on. The surface is decided in order:
 
 1. **A region with the "Footsteps: surface" behaviour** — hand marking, wins over everything: metal, stone, gravel, earth, grass, sand, snow, wood, creaky wood, water, mud, burning ground.
-2. **Wild Canvas regions**: water and waterfall — water (the first step splashes), swamp — mud, fire — crackling embers; lava gives no footsteps, it rumbles on its own; a cut-out (a bridge) — wood.
+2. **Wild Canvas regions**: water, waterfall and fountain — water (the first step splashes), swamp — mud, fire — crackling embers; lava gives no footsteps, it rumbles on its own; a cut-out (a bridge) — wood.
 3. **The floor of a Kartograf map**: on export it writes the `surfaces` flag to the scene — a letter per square, from the top floor layer (a road over a room floor, a room floor over terrain). Nothing to mark.
 4. Otherwise silence: other maps without marking are not guessed.
 
-A flying token (above 1 foot or "Fly") and a burrowing one make no steps. Walking (square by square) and running (dragging over several squares) have different paces. There are no own recordings of grass, sand and snow yet: grass and sand sound like earth, snow like gravel. Turn it off for yourself with the "Footsteps" setting; volume is the "Environment" slider.
+A flying token (above 1 foot over the floor of its level or "Fly"), a burrowing one and a teleported one make no steps. Only the GM hears a hidden token walk. Walking (square by square) and running (dragging over several squares) have different paces. There are no own recordings of grass, sand and snow yet: grass and sand sound like earth, snow like gravel. Turn it off for yourself with the "Footsteps" setting; volume is the "Environment" slider.
 
 Moved here from the "Location Misc" module (formerly footstep-sounds). The behaviour is now `burn-living-map.surface`, declared in `module.json`: Foundry 14 did not accept the old `footstep-sounds.surfaceType`, and no world had regions with it.
 
@@ -173,7 +176,7 @@ Tiles flagged `flags.burn-living-map.shadow` (Kartograf 0.2.43+ exports every ob
 
 ## Cloud shadows
 
-Scene window, "Ambience" tab: strength (0 is off) and density. Soft cloud shadows drift over the scene with the Wild Canvas wind; every 1–3 minutes a cloud covers the sun for a few seconds and the whole scene dims. Foundry lighting is unchanged: it is a layer of its own above the map, roofs and tokens. Shadows fade at night and soften in snow. Kartograf sets them for forests and town quarters.
+Scene window, "Ambience" tab: strength (0 is off) and density. Soft cloud shadows drift over the scene with the Wild Canvas wind; every 1–3 minutes a cloud covers the sun for a few seconds and the whole scene dims. Foundry lighting is unchanged: it is a layer of its own above the map, roofs and tokens. Shadows fade at night, soften in rain, snow and fog, and never reach cellars. Kartograf sets them for forests and town quarters.
 
 ## Place sounds
 

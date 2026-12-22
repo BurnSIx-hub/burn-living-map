@@ -15,7 +15,7 @@
 import { wind } from "./wind.js";
 import { opened as roofOpened } from "./roofs.js";
 import { simTime } from "./clock.js";
-import { watchTiles, onScreen } from "./tiles.js";
+import { carry, watchTiles, onScreen } from "./tiles.js";
 import { opt } from "./settings.js";
 
 const MODULE_ID = "burn-living-map";
@@ -25,6 +25,8 @@ const CELLS = 9;
 const PUFFS = 11;
 /** Секунды жизни клуба. */
 const LIFE = 5.2;
+/** Дым медленный: его текстура рисуется с таким шагом, а не каждый кадр экрана. */
+const FRAME = 1 / 24;
 /** Порядок внутри высоты крыши: выше любой крыши (у тайлов sort — малые целые). */
 const ABOVE_ROOFS = 1e6;
 
@@ -99,7 +101,8 @@ function buildOne(tile, [x, y, size], n) {
   // Радиус клуба у устья в точках текстуры: у трубы в клетку — 0,45 клетки,
   // к концу жизни он втрое шире.
   const mouth = Math.max(0.5, Math.min(2, (Number(size) || grid) / grid)) * 0.45 * (SIZE / CELLS);
-  return { tile, root, puffs, rt, mesh, seed, mouth, fade: 1, last: 0 };
+  // Трубы вразнобой, чтобы текстуры рисовались не все в один кадр.
+  return { tile, root, puffs, rt, mesh, seed, mouth, fade: 1, last: 0, due: Math.random() * FRAME };
 }
 
 function drop(id) {
@@ -164,6 +167,9 @@ function draw(it, tm, t, force, dx, dy, strength) {
   mesh.visible = tm.visible && it.tile?.visible !== false && mesh.alpha > 0.005
     && onScreen(mesh.x, mesh.y, CELLS * canvas.grid.size);
   if (!mesh.visible) return;
+  it.due += dt;
+  if (it.due < FRAME) return;
+  it.due = 0;
 
   // Тихо — дым встаёт столбом и расплывается на месте; ветер — уносит шлейфом.
   const k = Math.min(force, 2.5);
@@ -212,6 +218,7 @@ export function smokeKeys() {
 /* ------------------------------ Хуки ------------------------------ */
 
 export function registerChimneys() {
+  carry("chimneys");
   Hooks.on("canvasReady", () => rebuildChimneys());
   Hooks.on("canvasTearDown", () => clearChimneys());
   watchTiles({ wants: chimneysOf, has: (id) => roofs.has(id), drop, add: addTile });

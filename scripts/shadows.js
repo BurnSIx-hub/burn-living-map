@@ -9,19 +9,21 @@
 // уменьшенную текстуру один раз на картинку и размытие (у сотни одинаковых бочек —
 // одна текстура), а дальше спрайт лишь следует за своим тайлом: стоит в основной
 // группе сразу под ним, поворачивается и тянется вместе с ним, гаснет вместе с ним.
+// Рисуется тем же мешем, что и тайлы: обычные спрайты PIXI вперемешку с ними рвали
+// пакетную отрисовку на каждом предмете.
 //
 // Тень видна только на этом компьютере и выключается в настройках («Тени предметов»).
 
 import { once } from "./clock.js";
 import { bakeTexture, placeBaked } from "./hover.js";
-import { watchTiles, seenAlpha } from "./tiles.js";
+import { onScreen, watchTiles, seenAlpha } from "./tiles.js";
 import { opt } from "./settings.js";
 
 const MODULE_ID = "burn-living-map";
 /** Силуэт тени считается в столько точек на клетку: тень мягкая, подробности ей ни к чему. */
 const BAKE_PER_CELL = 32;
 
-/** @type {Map<string, {tile: Tile, sprites: PIXI.Sprite[], sortedFor: object|null}>} */
+/** @type {Map<string, {tile: Tile, sprites: PrimarySpriteMesh[], sortedFor: object|null}>} */
 const shades = new Map();
 /** Запечённые силуэты: ключ — картинка и размытие. */
 const bakes = new Map();
@@ -93,9 +95,10 @@ export function addShadow(tile) {
   if (!shadowOf(tile.document) || !tile.mesh || shades.has(tile.id) || !canvas.ready || !enabled()) return;
   const ls = layers(sun());
   const sprites = ls.map((l, i) => {
-    const sp = new PIXI.Sprite(PIXI.Texture.EMPTY);
-    sp.name = `${MODULE_ID}.shadow.${tile.id}.${i}`;
+    const Mesh = foundry.canvas.primary.PrimarySpriteMesh;
+    const sp = new Mesh({ texture: PIXI.Texture.EMPTY, name: `${MODULE_ID}.shadow.${tile.id}.${i}`, object: null });
     sp.eventMode = "none";
+    sp.hoverFade = false;
     sp.visible = false;
     canvas.primary.addChild(sp);
     return sp;
@@ -138,8 +141,9 @@ function follow() {
     const mesh = sh.tile.mesh;
     if (!mesh || mesh.destroyed) continue;
     const tex = mesh.texture;
-    const shown = mesh.visible && sh.tile.visible !== false && tex?.valid;
     const doc = sh.tile.document;
+    const reach = Math.hypot(doc.width, doc.height) + s.dist * grid;
+    const shown = mesh.visible && sh.tile.visible !== false && tex?.valid && onScreen(mesh.x, mesh.y, reach);
     const perCell = (tex?.orig?.width ?? tex?.width ?? 1) / Math.max(Math.abs(doc.width) / grid, 0.1);
     if (shown && (sh.tex !== tex || sh.perCell !== perCell)) {
       sh.tex = tex;

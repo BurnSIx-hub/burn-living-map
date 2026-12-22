@@ -30,7 +30,6 @@ const TOKENS = 16;
 
 const FIELD = `
 uniform sampler2D uWide;
-uniform vec4 uBounds;
 uniform float uSpread;
 float wideAt(vec2 c) { return texture2D(uWide, (c * uGrid - uBounds.xy) / uBounds.zw).r; }
 float fbm2(vec2 p) { float v = 0.0, a = 0.5; for (int i = 0; i < 4; i++) { v += a * n2(p); p = p * 2.03 + vec2(17.1, 9.2); a *= 0.5; } return v; }
@@ -43,9 +42,9 @@ float patches(vec2 c, float t) {
 
 const WILD = COMMON + POPS + FIELD + `
 uniform float uFlame, uSmoke, uMix, uPass, uK, uSpan;
-// Фишки в огне: середина и радиус в клетках. Над ними пламя прозрачнее — видно, кто стоит.
-uniform vec3 uTok[${TOKENS}];
-uniform sampler2D uLines, uBody, uGas, uCut, uScene;
+// Фишки в огне: середина и полуразмеры в клетках. Над ними пламя прозрачнее — видно, кто стоит.
+uniform vec4 uTok[${TOKENS}];
+uniform sampler2D uLines, uBody, uGas, uScene;
 vec2 cell(float k) { float y = floor(k / ${COLS}.0 + 0.001); return vec2(k - y * ${COLS}.0, y); }
 float tap(sampler2D s, vec2 uv, float k, float px) { return texture2D(s, (cell(k) + clamp(uv, 0.5 / px, 1.0 - 0.5 / px)) / vec2(${COLS}.0, ${ROWS}.0)).r; }
 // Один шестиугольник: кадр вокруг вершины решётки, под своим углом и со своей фазой.
@@ -115,7 +114,7 @@ void main() {
   float clear = 0.0;
   for (int i = 0; i < ${TOKENS}; i++) {
     if (uTok[i].z <= 0.0) break;
-    clear = max(clear, smoothstep(1.30, 0.85, length(p - uTok[i].xy) / uTok[i].z));
+    clear = max(clear, smoothstep(1.30, 0.85, length((p - uTok[i].xy) / uTok[i].zw)));
   }
   o *= 1.0 - 0.80 * clear;
   add *= 1.0 - 0.70 * clear;
@@ -123,12 +122,12 @@ void main() {
   if (uPass > 0.5) add += texture2D(uScene, vUv).rgb * vec3(1.0, 0.60, 0.30) * smoothstep(0.0, 0.8, M) * fl * fa * mix(mix(0.85, 0.35, smoothstep(0.5, 0.95, M)), 1.15, clear) * (1.0 - 0.85 * uLit) * (1.0 - o.a);
   vec3 c = o.rgb + add * (1.0 - 0.6 * uLit * mix(1.0 - uNight, 1.0, uPass));
   c = min(c, 0.80) + 0.20 * (1.0 - exp(-max(c - 0.80, 0.0) / 0.28));
-  o = vec4(c, o.a) * min(uStrength, 1.0) * (1.0 - texture2D(uCut, (vPos - uBounds.xy) / uBounds.zw).r);
+  o = vec4(c, o.a) * min(uStrength, 1.0) * whole();
   gl_FragColor = uPass > 0.5 ? shine(o) : vec4(o.rgb * (1.0 - 0.40 * uLit * (1.0 - uNight)), o.a);
 }`;
 
 const SCORCH = COMMON + FIELD + `
-uniform vec3 uTok[${TOKENS}];
+uniform vec4 uTok[${TOKENS}];
 // Растрескавшийся уголь: расстояние до края ячейки (Вороной) и случайное число ячейки.
 vec2 cells(vec2 p) {
   vec2 i = floor(p), f = fract(p), mr = vec2(0.0), mg = vec2(0.0); float md = 8.0;
@@ -145,7 +144,6 @@ vec2 cells(vec2 p) {
   return vec2(e, h2(i + mg + 7.7));
 }
 uniform float uFlame, uPass;
-uniform sampler2D uCut;
 void main() {
   vec2 p = vPos / uGrid;
   float t = uTime, m = wideAt(p);
@@ -168,12 +166,12 @@ void main() {
   c *= 0.72 + 0.40 * smoothstep(0.0, 0.16, v.x);
   float ga = smoothstep(0.03, 0.60, g);
   vec3 ec = heat(clamp(0.06 + g * 0.60, 0.0, 0.70));
-  float k = (1.0 - texture2D(uCut, (vPos - uBounds.xy) / uBounds.zw).r) * min(uStrength, 1.0);
+  float k = whole() * min(uStrength, 1.0);
   if (uPass > 0.5) {
     float ng = smoothstep(0.0, 0.4, uNight);
     for (int i = 0; i < ${TOKENS}; i++) {
       if (uTok[i].z <= 0.0) break;
-      ng *= 1.0 - smoothstep(1.15, 0.95, length(p - uTok[i].xy) / uTok[i].z);
+      ng *= 1.0 - smoothstep(1.15, 0.95, length((p - uTok[i].xy) / uTok[i].zw));
     }
     gl_FragColor = vec4(ec * ga + vec3(1.0, 0.28, 0.03) * g * 0.12, ga) * s * k * (ng + (1.0 - ng) * uLit * 0.6 * ga) * open();
     return;
@@ -198,7 +196,7 @@ void main() {
   float k = uHaze * mix(1.0, 0.45, smoothstep(0.55, 0.95, M)) * min(1.0, uFlame * 1.5);
   vec2 off = o * 0.135 * k * uR * uGrid * uZoom / uScreen;
   vec3 col = texture2D(uScene, clamp(vUv + off, vec2(0.001), vec2(0.999))).rgb * (1.0 + 0.13 * z * k);
-  gl_FragColor = vec4(col, 1.0) * open();
+  gl_FragColor = vec4(col, 1.0) * open() * whole();
 }`;
 
 /* ------------------------------ Кадры ------------------------------ */
@@ -252,7 +250,7 @@ function rect(b) {
 }
 
 /** Пожар области: те же доводы, что у костра, и широкая маска `wide`. Кадры грузятся — `null`. */
-export function makeWildfire(region, { level, tri, cut, mask, wide, bounds, raw, center, radius, grid, looks }, again) {
+export function makeWildfire(region, { level, tri, cut, mask, wide, bounds, raw, within, center, radius, grid, looks }, again) {
   if (!ready(again)) return null;
   const seed = Math.floor(phaseOf(region.id) * 100);
   const { points, area } = scatter(tri, center, grid, seed, 32);
@@ -267,7 +265,7 @@ export function makeWildfire(region, { level, tri, cut, mask, wide, bounds, raw,
   };
   const fire = {
     grid, level, screen, points, phase: phaseOf(region.id), elevation: level?.elevation.base ?? 0, rate: Math.pow(SPAN / span, 0.5),
-    at: [center.x, center.y], box: raw.clone().pad(PAD * grid), calm: !!game.settings.get("core", "photosensitiveMode"), meshes: [], looks: {}, lit: 0, look: -1e6, pops: [], tokens: new Float32Array(TOKENS * 3)
+    at: [center.x, center.y], box: raw.clone().pad(PAD * grid), calm: !!game.settings.get("core", "photosensitiveMode"), meshes: [], looks: {}, lit: 0, look: -1e6, pops: [], tokens: new Float32Array(TOKENS * 4)
   };
   const add = (parent, geometry, vert, frag, uniforms, opts) => {
     const mesh = new PIXI.Mesh(geometry, PIXI.Shader.from(vert, frag, { ...base, ...uniforms }));
@@ -283,7 +281,7 @@ export function makeWildfire(region, { level, tri, cut, mask, wide, bounds, raw,
     fire.meshes.push(mesh);
     return mesh;
   };
-  const quad = rect(fire.box);
+  const quad = rect(within(fire.box));
   // Искр — по площади: до четырёх сеток, у каждой свои выстрелы и свой сдвиг времени.
   const n = Math.min(4, Math.max(1, Math.round(area / 22)));
   for (let i = 0; i < n; i++) fire.pops.push({ pop: new Float32Array(SLOTS * 4), popB: new Float32Array(SLOTS * 3), shift: i * 137.3 });
@@ -314,12 +312,10 @@ function standing({ tokens, box, grid }) {
     if (!token.visible) continue;
     const c = token.center;
     if (!box.contains(c.x, c.y)) continue;
-    tokens[n * 3] = c.x / grid;
-    tokens[n * 3 + 1] = c.y / grid;
-    tokens[n * 3 + 2] = Math.max(token.w, token.h) / grid / 2;
+    tokens.set([c.x / grid, c.y / grid, token.w / grid / 2, token.h / grid / 2], n * 4);
     n++;
   }
-  for (let i = n; i < TOKENS; i++) tokens[i * 3 + 2] = 0;
+  for (let i = n; i < TOKENS; i++) tokens[i * 4 + 2] = 0;
 }
 
 /** Переложить ползунки. */

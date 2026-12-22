@@ -3,9 +3,7 @@
 // и «дышит» — поднимаясь, становится крупнее. Под ним по земле и крышам ползёт
 // размытая тень: чем выше корабль, тем дальше и бледнее она.
 //
-// Документ тайла не меняется: качает каждый игрок у себя. Foundry сам ставит
-// мешу позицию, поворот и масштаб (только при правке тайла) — замечаем это по
-// расхождению с тем, что ставили сами, и берём новое за основу.
+// Документ тайла не меняется: качает каждый игрок у себя, меш двигает `shift` (tiles.js).
 //
 // Число в пометке — сила: 1 — обычное парение, меньше — едва заметное.
 //
@@ -13,7 +11,7 @@
 // тень запекается один раз в уменьшенную текстуру, а дальше лишь двигается.
 
 import { simTime } from "./clock.js";
-import { watchTiles, seenAlpha } from "./tiles.js";
+import { watchTiles, seenAlpha, shift, standing, unshift } from "./tiles.js";
 import { opt } from "./settings.js";
 
 const MODULE_ID = "burn-living-map";
@@ -23,7 +21,7 @@ const SUN = 45;
 /** Размытие тени, клетки. */
 const SOFT = 0.2;
 
-/** @type {Map<string, {tile: Tile, amp: number, phase: number, shadow: PIXI.Sprite, baked: object|null, base: object|null, set: object|null}>} */
+/** @type {Map<string, {tile: Tile, amp: number, phase: number, shadow: PIXI.Sprite, baked: object|null}>} */
 const ships = new Map();
 let ticking = false;
 
@@ -80,13 +78,7 @@ function hash(s) {
 function land(id) {
   const s = ships.get(id);
   if (!s) return;
-  const mesh = s.tile.mesh;
-  if (mesh && !mesh.destroyed && s.base && s.set) {
-    // Вернуть меш туда, где его поставил Foundry, если с тех пор его не трогал.
-    if (mesh.position.x === s.set.x && mesh.position.y === s.set.y) mesh.position.set(s.base.x, s.base.y);
-    if (mesh.rotation === s.set.r) mesh.rotation = s.base.r;
-    if (mesh.scale.x === s.set.sx && mesh.scale.y === s.set.sy) mesh.scale.set(s.base.sx, s.base.sy);
-  }
+  unshift(s.tile.mesh, "hover");
   if (!s.shadow.destroyed) s.shadow.destroy();
   s.baked?.rt.destroy(true);
   ships.delete(id);
@@ -110,7 +102,7 @@ export function addHover(tile) {
   shadow.name = `${MODULE_ID}.hover.${tile.id}`;
   shadow.eventMode = "none";
   canvas.primary.addChild(shadow);
-  ships.set(tile.id, { tile, amp, phase: hash(tile.id) * 100, shadow, baked: null, base: null, set: null, sortedFor: null });
+  ships.set(tile.id, { tile, amp, phase: hash(tile.id) * 100, shadow, baked: null, sortedFor: null });
   if (!ticking) {
     canvas.app.ticker.add(float);
     ticking = true;
@@ -132,12 +124,7 @@ function float() {
   for (const s of ships.values()) {
     const mesh = s.tile.mesh;
     if (!mesh || mesh.destroyed || s.shadow.destroyed) continue;
-    // Foundry переставил меш (правка тайла) — это новая основа.
-    const moved = !s.set || mesh.position.x !== s.set.x || mesh.position.y !== s.set.y;
-    if (moved) s.base = { ...(s.base ?? {}), x: mesh.position.x, y: mesh.position.y };
-    if (!s.set || mesh.rotation !== s.set.r) s.base = { ...s.base, r: mesh.rotation };
-    if (!s.set || mesh.scale.x !== s.set.sx || mesh.scale.y !== s.set.sy) s.base = { ...s.base, sx: mesh.scale.x, sy: mesh.scale.y };
-    const b = s.base, k = s.amp, p = s.phase;
+    const k = s.amp, p = s.phase;
 
     // Большой корабль плывёт медленнее мелкого.
     const size = Math.max(s.tile.document.width, s.tile.document.height) / grid;
@@ -150,11 +137,7 @@ function float() {
     const turn = 0.013 * k * Math.sin(t * 0.4 / slow + p * 3.1) + 0.004 * k * Math.sin(t * 1.3 / slow + p);
     const grow = 1 + 0.016 * k * lift;
 
-    const x = b.x + dx, y = b.y + dy, r = b.r + turn, sx = b.sx * grow, sy = b.sy * grow;
-    mesh.position.set(x, y);
-    mesh.rotation = r;
-    mesh.scale.set(sx, sy);
-    s.set = { x, y, r, sx, sy };
+    shift(mesh, "hover", { x: dx, y: dy, turn, grow });
 
     // Тень: от солнца, ниже корабля по сортировке; выше — дальше и бледнее.
     const sh = s.shadow;
@@ -168,9 +151,9 @@ function float() {
     if (!s.baked) { sh.visible = false; continue; }
     placeBaked(sh, s.baked, mesh.anchor.x, mesh.anchor.y);
     const reach = grid * (0.9 + 0.25 * lift) * Math.sqrt(k);
-    sh.position.set(x + Math.cos(sun) * reach, y + Math.sin(sun) * reach);
-    sh.rotation = r;
-    const shrink = (0.97 - 0.012 * lift) / s.baked.scale;
+    sh.position.set(mesh.x + Math.cos(sun) * reach, mesh.y + Math.sin(sun) * reach);
+    sh.rotation = mesh.rotation;
+    const b = standing(mesh), shrink = (0.97 - 0.012 * lift) / s.baked.scale;
     sh.scale.set(b.sx * shrink, b.sy * shrink);
     sh.elevation = mesh.elevation;
     sh.sortLayer = mesh.sortLayer;

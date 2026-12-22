@@ -29,7 +29,8 @@ precision mediump float;
 #endif
 varying vec2 vPos;
 uniform float uTime, uHeat, uStrength, uFlame, uSmoke, uSeed;
-float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+// По модулю 289, как в shaders.js: искры за минуты горения теряли точность и мигали строем.
+float hash(vec2 p) { p = mod(p, 289.0); p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 float noise(vec2 p) {
   vec2 i = floor(p), f = fract(p);
   vec2 u = f * f * (3.0 - 2.0 * f);
@@ -234,7 +235,7 @@ export function blazingShapes() {
     return {
       polygonTree: { testPoint: (p) => b.contains(p.x, p.y) },
       polygons: [{ points: [b.left, b.top, b.right, b.top, b.right, b.bottom, b.left, b.bottom] }],
-      heat: heatOf(t.document)
+      includedInLevel: (level) => t.document.includedInLevel(level)
     };
   });
 }

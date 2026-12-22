@@ -9,6 +9,7 @@
 // ими распоряжается макрос.
 
 import { EFFECTS, PARAMS, SPEED } from "./shaders.js";
+import { saved } from "./settings.js";
 
 const MODULE_ID = "burn-living-map";
 export const FX_TYPE = `${MODULE_ID}.effect`;
@@ -78,12 +79,22 @@ export function registerBehaviors() {
 
 /* ------------------------------ Чтение ------------------------------ */
 
+/** Скрыта ли область от игроков: сама или вместе с токеном, к которому привязана. */
+export const concealed = (region) => !!(region?.hidden || region?.attachment?.token?.hidden);
+
+/** Скрытую область игрок не видит, не слышит и не чувствует под ногами; Мастер — видит. */
+const secret = (region) => concealed(region) && !game.user.isGM;
+
 /**
  * Эффекты области: `{ id, region, effect, f }`, где `f` — значения ползунков, звука
  * и громкости. Включённые поведения; у области без них — старая пометка.
  * `id` — uuid поведения: у скопированной области id поведений те же, что у исходной.
+ * У скрытой области для игрока эффектов нет.
  */
-export function effectsOf(region) {
+export const effectsOf = (region) => (secret(region) ? [] : laidOn(region));
+
+/** Эффекты области, скрыта она или нет. */
+export function laidOn(region) {
   const list = [];
   for (const b of region?.behaviors ?? []) {
     if (b.type === FX_TYPE && !b.disabled && b.system?.effect) list.push({ id: b.uuid, region, effect: b.system.effect, f: b.system });
@@ -99,6 +110,7 @@ export const hasEffect = (region, names) => effectsOf(region).some((s) => names.
 /** Звуки внутри области: `{ id, region, place, f }`. */
 export function placesOf(region) {
   const list = [];
+  if (secret(region)) return list;
   for (const b of region?.behaviors ?? []) {
     if (b.type === PLACE_TYPE && !b.disabled && b.system?.place) list.push({ id: b.uuid, region, place: b.system.place, f: b.system });
   }
@@ -112,13 +124,15 @@ export function placesOf(region) {
  * этих эффектов. Ползунки и чужие области (шаблоны, ауры токенов) не в счёт.
  */
 export function watchEffects(names, then) {
+  const has = (region) => laidOn(region).some((s) => names.includes(s.effect));
   for (const hook of ["createRegion", "updateRegion", "deleteRegion"]) {
     Hooks.on(hook, (region, changes) => {
       if (region.parent !== canvas.scene) return;
       const flags = hook === "updateRegion" ? changes.flags?.[MODULE_ID] : null;
-      if (hasEffect(region, names) || flags && ("effect" in flags || "-=effect" in flags)) then();
+      if (has(region) || flags && ("effect" in flags || "-=effect" in flags)) then();
     });
   }
+  onReveal((region) => { if (has(region)) then(); });
   for (const hook of ["createRegionBehavior", "updateRegionBehavior", "deleteRegionBehavior"]) {
     Hooks.on(hook, (behavior, changes) => {
       if (behavior.type !== FX_TYPE || behavior.parent?.parent !== canvas.scene) return;
@@ -127,12 +141,54 @@ export function watchEffects(names, then) {
   }
 }
 
+/** Токен скрыли или показали: вместе с ним скрылись или показались его области. */
+export function onReveal(then) {
+  Hooks.on("updateToken", (doc, changes) => {
+    if (doc.parent !== canvas.scene || !("hidden" in changes)) return;
+    for (const region of doc.attachments?.regions ?? []) then(region);
+  });
+}
+
 /* ------------------------------ Перевод старых пометок ------------------------------ */
 
 const MOVED = ["effect", "place", "sound", "volume", ...LOOKS.map((l) => l.key)];
 
+/**
+ * Переводы идут по одному: оба правят те же области. Разом `settleFlow` писал направление
+ * в пометку, которую `migrateScene` уже прочитал и снимал, — и оно терялось.
+ */
+let turn = Promise.resolve();
+const inTurn = (job) => (turn = turn.catch(() => {}).then(job));
+
+/**
+ * Направление водопада и течение когда-то были общими настройками; теперь они у каждой
+ * области свои, а общие значения негде изменить. Области, что до сих пор их брали,
+ * получают их себе — вид прежний, — и общие возвращаются к умолчаниям.
+ */
+export const settleFlow = () => inTurn(async () => {
+  if (game.user !== game.users.activeGM) return;
+  const old = Object.entries({ waterfall: ["flow"], water: ["current", "drift"] }).flatMap(([effect, keys]) => keys.map((key) => ({ effect, key, value: saved(key) })))
+    .filter(({ key, value }) => value !== game.settings.settings.get(`${MODULE_ID}.${key}`)?.default);
+  if (!old.length) return;
+  for (const scene of game.scenes) {
+    for (const region of scene.regions) {
+      const updates = [];
+      for (const b of region.behaviors) {
+        if (b.type !== FX_TYPE) continue;
+        const system = Object.fromEntries(old.filter((o) => o.effect === b.system.effect && b.system[o.key] == null).map((o) => [o.key, o.value]));
+        if (Object.keys(system).length) updates.push({ _id: b.id, system });
+      }
+      if (updates.length) await region.updateEmbeddedDocuments("RegionBehavior", updates);
+      const f = region.flags?.[MODULE_ID];
+      const flags = Object.fromEntries(old.filter((o) => o.effect === f?.effect && f[o.key] == null).map((o) => [o.key, o.value]));
+      if (Object.keys(flags).length) await region.update({ flags: { [MODULE_ID]: flags } });
+    }
+  }
+  for (const { key } of old) await game.settings.set(MODULE_ID, key, game.settings.settings.get(`${MODULE_ID}.${key}`).default);
+});
+
 /** Старые пометки областей сцены → поведения. Только активный Мастер. */
-export async function migrateScene(scene) {
+export const migrateScene = (scene) => inTurn(async () => {
   if (!scene || game.user !== game.users.activeGM) return;
   for (const region of scene.regions) {
     const f = region.flags?.[MODULE_ID];
@@ -163,4 +219,4 @@ export async function migrateScene(scene) {
       console.error(`${MODULE_ID} | перевод области ${region.name} в поведения`, err);
     }
   }
-}
+});

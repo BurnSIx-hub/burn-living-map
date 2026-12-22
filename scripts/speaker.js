@@ -45,8 +45,13 @@ export const stateOf = (doc) => doc?.flags?.[MODULE_ID]?.speaker ?? null;
 // Любое HTML-аудио, которое начинало играть: Lazy Music создаёт его вне документа.
 const media = new Set();
 function forgetMedia() {
+  // Смена дорожки шлёт «пусто» уже после нового `play`: этот звук снова играет.
+  if (!this.paused && !this.ended) return;
   media.delete(this);
   for (const event of ["pause", "ended", "emptied"]) this.removeEventListener(event, forgetMedia);
+  // Замолчавшая дорожка захвата не оживает: заиграет снова — захватим заново.
+  taps.get(this)?.input.disconnect();
+  taps.delete(this);
 }
 const proto = globalThis.HTMLMediaElement?.prototype;
 if (proto && !proto._blmSpeakerPatched) {
@@ -197,6 +202,21 @@ export function rebuildSpeakers() {
   for (const tile of canvas.tiles.placeables) addSpeaker(tile);
 }
 
+/**
+ * Колонка из набора Картографа — у неё на картинке есть место под панель. Узнаём по имени
+ * файла; старые выгрузки звали картинки «…_предмет_1.webp».
+ */
+function isStack(doc) {
+  const src = doc.texture?.src ?? "";
+  if (/speaker_stack/i.test(src)) return true;
+  if (!canvas.scene?.flags?.kartograf) return false;
+  try {
+    return /_предмет_\d+\.\w+(\?|$)/.test(decodeURIComponent(src));
+  } catch {
+    return false;
+  }
+}
+
 const levels = new Float32Array(BARS);
 let source = "idle";
 
@@ -237,9 +257,7 @@ function draw(s, dt) {
   gfx.clear();
   gfx.alpha = seenAlpha(tm);
   const x0 = -(tm.anchor?.x ?? 0.5) * tw, y0 = -(tm.anchor?.y ?? 0.5) * th;
-  // Своя колонка — по имени картинки или по сцене Картографа: при выгрузке картинка
-  // переименовывается («…_предмет_1.webp»), а колонкой-тайлом он ставит только её.
-  const own = /speaker_stack/i.test(tile.document.texture?.src ?? "") || !!canvas.scene?.flags?.kartograf;
+  const own = isStack(tile.document);
   const P = own ? PANEL : PANEL_ANY;
   const px0 = x0 + P.x0 * tw, px1 = x0 + P.x1 * tw, py0 = y0 + P.y0 * th, py1 = y0 + P.y1 * th;
 

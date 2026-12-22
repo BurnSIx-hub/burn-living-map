@@ -5,13 +5,14 @@
 //
 // Флаги сцены: `clouds` — сила (0 — выкл), `cloudCover` — густота. Окно сцены,
 // вкладка «Окружение». Картограф ставит их лесу и кварталу.
-// Ночью (тьма сцены) тени гаснут, под снегом Foundry — мягче.
+// Ночью (тьма сцены) тени гаснут, в дождь, снег и туман Foundry — мягче.
 // Под растворившейся крышей (токен в доме) тени нет: та же маска глубины Foundry,
 // что прячет там дождь, — синий канал у крыш, не пускающих погоду.
 
 import { wind } from "./wind.js";
 import { simTime } from "./clock.js";
 import { opt } from "./settings.js";
+import { isUpper } from "./tiles.js";
 
 const MODULE_ID = "burn-living-map";
 /** Над крышами (20 + 10 на этаж) и токенами. */
@@ -36,7 +37,7 @@ uniform vec2 uOffset;
 uniform sampler2D uDepth;
 uniform bool uUseDepth;
 
-float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float hash(vec2 p) { p = mod(p, 289.0); p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 float noise(vec2 p) {
   vec2 i = floor(p), f = fract(p);
   vec2 u = f * f * (3.0 - 2.0 * f);
@@ -94,10 +95,16 @@ function flags() {
   return { shade: Number(f.clouds ?? 0), density: Number(f.cloudCover ?? 0.5) };
 }
 
+/** Этаж под землёй: есть этажи выше, а пол ниже нуля. Неба там нет. */
+function cellar() {
+  const level = canvas.level;
+  return !!level && level.elevation.base < 0 && canvas.scene.levels.some((l) => isUpper(l) && l.elevation.base >= 0);
+}
+
 /** Собрать заново: сцена сменилась, флаги или «включено». */
 export function rebuildClouds() {
   clearClouds();
-  if (!canvas.ready || !opt("enabled")) return;
+  if (!canvas.ready || !opt("enabled") || cellar()) return;
   const { shade, density } = flags();
   if (!(shade > 0)) return;
   const r = canvas.dimensions.sceneRect;
@@ -157,7 +164,7 @@ function tick() {
   stepSun(t, dt);
   const { shade, density } = flags();
   const dark = canvas.environment?.darknessLevel ?? canvas.scene?.environment?.darknessLevel ?? 0;
-  const snow = canvas.scene?.weather ? 0.6 : 1;
+  const grey = canvas.scene?.weather ? 0.6 : 1;
   const u = mesh.shader.uniforms;
   u.uOffset[0] = off.x;
   u.uOffset[1] = off.y;
@@ -167,8 +174,8 @@ function tick() {
   u.uUseDepth = !!depth;
   if (depth) u.uDepth = depth;
   u.uDensity = density;
-  u.uSun = sun.v * snow;
-  u.uShade = shade * opt("strength") * snow * Math.max(0, 1 - dark * 1.2) * 0.45;
+  u.uSun = sun.v * grey;
+  u.uShade = shade * opt("strength") * grey * Math.max(0, 1 - dark * 1.2) * 0.45;
   // Ночью теней нет — и шейдер на весь экран не нужен.
   mesh.visible = u.uShade > 0.001;
 }

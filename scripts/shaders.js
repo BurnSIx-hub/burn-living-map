@@ -48,10 +48,12 @@ uniform float uPass, uNight;
 // поверх всего, и без неё лава светилась сквозь крышу).
 uniform sampler2D uDepth;
 uniform float uDepthAt;
-// Картинка пола уровня под областью (у воды и лавы, см. floorOf в main.js): uMapRect —
-// где она лежит, в точках сцены; uHasMap — есть ли (у Boundless и без фона нет).
+// Картинка пола уровня под областью (у воды и лавы, см. floorMap в main.js): uMapMat —
+// из точки сцены в точку картинки (сдвиг, размер, поворот и отражение), uMapTint — её
+// оттенок; uHasMap — есть ли (у Boundless и без фона нет).
 uniform sampler2D uMap;
-uniform vec4 uMapRect;
+uniform mat3 uMapMat;
+uniform vec3 uMapTint;
 uniform float uHasMap;
 // Область на этаже выше самого нижнего (у воды и лавы, см. floorUniforms в main.js).
 uniform float uUpper;
@@ -77,25 +79,31 @@ float mask() { return texture2D(uMask, (vPos - uBounds.xy) / uBounds.zw).r; }
 float bare() { vec4 d = texture2D(uDepth, vUv); return step(d.g - 0.5 / 255.0, uDepthAt) * step(uDepthAt, 254.5 / 255.0 - d.r); }
 float keep() { return 1.0 - texture2D(uCut, (vPos - uBounds.xy) / uBounds.zw).r; }
 // Цвет картинки пола в точке сцены (в точках, не в клетках).
-vec4 mapAt4(vec2 world) { return texture2D(uMap, (world - uMapRect.xy) / uMapRect.zw); }
+vec4 mapAt4(vec2 world) { vec4 c = texture2D(uMap, (uMapMat * vec3(world, 1.0)).xy); return vec4(c.rgb * uMapTint, c.a); }
 vec3 mapAt(vec2 world) { return mapAt4(world).rgb; }
 // Поверх уже набранного: свой цвет с прозрачностью a.
 vec4 over(vec4 dst, vec3 c, float a) { return vec4(c * a, a) + dst * (1.0 - a); }
+// «Сила»: ниже 1 — прозрачнее, выше — плотнее, но не ярче своего цвета. Сплошное (вода
+// и лава поверх картинки карты) плотнее уже не станет — и не пересвечивает карту.
+vec4 power(vec4 o) { return o * min(uStrength, max(1.0, 1.0 / max(o.a, 0.001))); }
 `;
 
 const WATER = COMMON + `
+const float CAUSTIC_AT = 220.0;
 // Блики на дне: преломление ряби, повторённое несколько раз.
 float caustic(vec2 p, float t) {
   // Формула бликов рассчитана на координаты около −250 (как в исходном шейдере): у
   // клеток карты (0…80) деление на синус давало другой режим — вода светлела вся, а
   // там, где выражение проходит через ноль, оставались тёмные рваные «осколки».
+  // Место у бликов поэтому одно на всех, а бежит и меняется только узор внутри синусов:
+  // вода с течением за час уносила координаты к нулю и белела целиком.
   p -= vec2(250.0);
   vec2 i = p;
   float c = 1.0;
   for (int n = 0; n < 4; n++) {
     float tt = t * (1.0 - 3.5 / float(n + 1));
     i = p + vec2(cos(tt - i.x) + sin(tt + i.y), sin(tt - i.y) + cos(tt + i.x));
-    c += 1.0 / length(vec2(p.x / (sin(i.x + tt) / 0.005), p.y / (cos(i.y + tt) / 0.005)));
+    c += 1.0 / length(vec2(CAUSTIC_AT / (sin(i.x + tt) / 0.005), CAUSTIC_AT / (cos(i.y + tt) / 0.005)));
   }
   c /= 4.0;
   c = 1.17 - pow(c, 1.4);
@@ -426,13 +434,15 @@ void main() {
     foam = max(foam, w.y * smoothstep(0.62, 0.88, arm) * 0.8 * min(cur, 1.5));
   }
   o = over(o, vec3(0.93, 0.97, 1.0), clamp(foam * uFoam, 0.0, 1.0) * (0.6 + 0.25 * dense));
-  gl_FragColor = o * uStrength * smoothstep(hull0, hull0 + 0.25, m) * keep();
+  gl_FragColor = power(o) * smoothstep(hull0, hull0 + 0.25, m) * keep();
 }`;
 
 const LAVA = COMMON + `
 void main() {
   float m = mask();
   if (m < 0.01) discard;
+  // Верхний этаж, где пола нет: лаву нижнего рисует своя область (как у воды).
+  if (uUpper > 0.5 && uHasMap > 0.5 && mapAt4(vPos).a < 0.5) discard;
   vec2 p = vPos / uGrid;
   float t = uTime * 0.6;
   vec2 w = vec2(fbm(p * 0.6 + t * 0.05), fbm(p * 0.6 - t * 0.04 + 3.0)) - 0.5;
@@ -473,11 +483,12 @@ void main() {
              + vec3(1.0, 0.3, 0.04) * halo * (0.1 + 0.5 * heat) * (0.75 + 0.25 * pulse) * (1.0 - melt)
              + molten * melt * (0.2 + 0.25 * beads);
   vec3 em = (useMap > 0.5 ? emMap : hot * (veins * 0.95 + 0.18 * pulse * fbm(p * 0.8 + t * 0.1))) * uGlow;
-  // Искры: редкие яркие точки всплывают и гаснут.
+  // Искры: редкие яркие точки вспыхивают и гаснут. Середина не ближе радиуса к краю своей
+  // полуклетки: рисует искру только она, и у края искру срезало по прямой.
   vec2 cell = floor(p * 2.0);
   float h = hash(cell);
   float ph = fract(t * 0.25 + h * 7.0);
-  vec2 sp = (cell + vec2(hash(cell + 1.3), hash(cell + 7.1))) / 2.0;
+  vec2 sp = (cell + 0.12 + 0.76 * vec2(hash(cell + 1.3), hash(cell + 7.1))) / 2.0;
   em += vec3(1.0, 0.7, 0.3) * smoothstep(0.06, 0.0, length(p - sp)) * (1.0 - ph) * step(0.7, h) * 1.5 * uSparks;
   // Жар на берегу: светится и за краем.
   em += vec3(1.0, 0.36, 0.06) * (1.0 - smoothstep(0.0, 0.6, m)) * 0.35 * pulse * uGlow;
@@ -503,7 +514,7 @@ void main() {
     // Корка темнеет — только у лавы без картинки.
     o = vec4(em, smoothstep(0.42, 0.25, n) * 0.35);
   }
-  gl_FragColor = o * uStrength * smoothstep(0.0, 0.3, m) * keep();
+  gl_FragColor = power(o) * smoothstep(0.0, 0.3, m) * keep();
 }`;
 
 // Болото: стоячая мутная вода под ряской. Муть и ряска ползут медленно и
@@ -555,7 +566,7 @@ void main() {
   // Пузыри: крупные редкие и горсти мелких.
   o = bubble(o, p, t, 2.4, 0.5 * uBubbles, 0.11, 0.0);
   o = bubble(o, p, t * 1.3, 1.1, 0.18 * uBubbles, 0.045, 17.0);
-  gl_FragColor = o * uStrength * smoothstep(0.0, 0.3, m) * keep();
+  gl_FragColor = power(o) * smoothstep(0.0, 0.3, m) * keep();
 }`;
 
 // Туман: клочья ползут и закручиваются, между ними — лёгкая дымка. Край рваный
@@ -581,7 +592,7 @@ void main() {
   float er = fbm(p * 1.1 - drift * 1.2 + 9.0);
   a = clamp(a * smoothstep(er * 0.4, er * 0.4 + 0.3, m), 0.0, 0.92);
   vec3 col = mix(vec3(0.74, 0.77, 0.8), vec3(0.88, 0.9, 0.92), smoothstep(0.5, 0.9, f));
-  gl_FragColor = vec4(col * a, a) * uStrength * keep();
+  gl_FragColor = power(vec4(col * a, a)) * keep();
 }`;
 
 // Водопад сверху, как его рисуют на картах: плотная белая вспененная струя с рваными
@@ -705,7 +716,7 @@ void main() {
   float edge = smoothstep(0.15, 0.35, m) * smoothstep(0.75, 0.45, m) * smoothstep(0.0, 0.5, fall) * (1.0 - sink);
   float zone = max(edge, footWide * churnK * smoothstep(-0.8, 0.0, below) * smoothstep(1.0, 0.0, below));
   o.rgb += vec3(0.9, 0.95, 1.0) * drop * zone * 0.45 * dens;
-  gl_FragColor = o * uStrength * keep();
+  gl_FragColor = power(o) * keep();
 }`;
 
 // Фонтан сверху, круглый, в три чаши (встроенный фонтан Картографа). Область —
@@ -722,7 +733,8 @@ vec4 rings(vec4 o, float r, float ang, float r0, float r1, float t, float k) {
   float w = band(r, r0, r1);
   if (w <= 0.0) return o;
   float x = (r - r0) / (r1 - r0);
-  float rr = r + 0.006 * (noise(vec2(ang * 7.0, t * 0.6)) - 0.5) + 0.004 * sin(ang * 13.0 + t);
+  // Шум — по окружности, а не по углу: угол прыгает слева от середины, и там был шов.
+  float rr = r + 0.006 * (noise(vec2(cos(ang), sin(ang)) * 7.0 + vec2(t * 0.6, -t * 0.4)) - 0.5) + 0.004 * sin(ang * 13.0 + t);
   float wave = sin(rr * k - t * 4.2);
   float fade = exp(-x * 2.4) * w;
   o = over(o, vec3(0.02, 0.06, 0.1), smoothstep(0.2, 1.0, -wave) * 0.16 * fade * uRipple);
@@ -777,7 +789,11 @@ void main() {
   // Струя из носика: ядро пульсирует, вокруг — зонтик водяной пыли.
   float pulse = 0.85 + 0.15 * sin(t * 3.1) * sin(t * 1.7 + 1.0);
   float core = exp(-pow(r / (0.045 * pulse), 2.0));
-  float umb = smoothstep(0.13, 0.03, r) * smoothstep(0.35, 0.8, fbm(vec2(ang * 5.0, r * 30.0 - t * 3.0)));
+  // Слева, где угол прыгает с +π на −π, оба конца шума сходятся в один.
+  float seam = 0.5 * smoothstep(2.4, 3.1415927, abs(ang));
+  float dust = fbm(vec2(ang * 5.0, r * 30.0 - t * 3.0));
+  if (seam > 0.0) dust = mix(dust, fbm(vec2((ang - sign(ang) * 6.2831853) * 5.0, r * 30.0 - t * 3.0)), seam);
+  float umb = smoothstep(0.13, 0.03, r) * smoothstep(0.35, 0.8, dust);
   o = over(o, vec3(0.9, 0.96, 1.0), clamp((core * 0.9 + umb * 0.35) * uJet, 0.0, 0.95));
   // Капли: из носика наружу, падают в верхнюю чашу и оставляют всплеск.
   for (int k = 0; k < 3; k++) {
@@ -794,7 +810,7 @@ void main() {
     float splash = smoothstep(0.02, 0.0, abs(length(q - vec2(cos(a0), sin(a0)) * reach) - 0.012 * land)) * land * (1.0 - land) * 4.0;
     o.rgb += vec3(1.0) * (drop * 0.7 + splash * 0.35) * uJet;
   }
-  gl_FragColor = o * uStrength * m * keep();
+  gl_FragColor = power(o) * m * keep();
 }`;
 
 const BLAZE = `
@@ -973,7 +989,7 @@ void main() {
   // Над костром дым светлый, над пожаром — тёмный.
   vec4 o = vec4(mix(vec3(0.5, 0.5, 0.53), vec3(0.27, 0.26, 0.26), big) * sm, sm);
   // Над самим пожаром дым редкий — не прячет фишек; густеет за краем, по ветру.
-  if (uCamp > 0.5) { gl_FragColor = o * (1.0 - 0.8 * big * smoothstep(0.2, 0.9, maskAt(p))) * (1.0 - uPass) * uStrength * keep(); return; }
+  if (uCamp > 0.5) { gl_FragColor = power(o * (1.0 - 0.8 * big * smoothstep(0.2, 0.9, maskAt(p)))) * (1.0 - uPass) * keep(); return; }
   float f0 = fuel(p, t);
   // Отсвет вокруг: топливо, взятое шире, мерцает.
   float near = max(f0, max(max(fuel(p + vec2(0.6, 0.0), t), fuel(p - vec2(0.6, 0.0), t)), max(fuel(p + vec2(0.0, 0.6), t), fuel(p - vec2(0.0, 0.6), t))) * 0.7);
@@ -1017,7 +1033,7 @@ void main() {
   }
   // Ночью огонь светится сам; дым и копоть — нет.
   if (uPass > 0.5) { gl_FragColor = vec4(em * uNight * bare() * 0.85, 0.0) * uStrength * keep(); return; }
-  gl_FragColor = o * uStrength * keep();
+  gl_FragColor = power(o) * keep();
 }`;
 
 
@@ -1217,7 +1233,7 @@ void main() {
   }
 
   // Мягко к краю области: у нарисованной вручную не проступает её контур.
-  gl_FragColor = o * uStrength * smoothstep(0.05, 0.95, m);
+  gl_FragColor = power(o) * smoothstep(0.05, 0.95, m);
   // Ночью светится сам: свет кромки и искр — сложением поверх освещения.
   if (uPass > 0.5) gl_FragColor = vec4(gl_FragColor.rgb * uNight * bare(), 0.0);
 }`;
@@ -1229,8 +1245,9 @@ export const FRAG = { water: WATER, waterfall: WATERFALL, fountain: FOUNTAIN, la
 // края, лицо не закрывает; вокруг — слабый жар.
 export const TOKEN_FIRE = COMMON + BLAZE + `
 uniform float uPower, uSeed;
+uniform vec2 uHalf;
 void main() {
-  vec2 q = vPos / uRadius;
+  vec2 q = vPos / uHalf;
   float d = length(q) - 1.0;
   vec4 f = blaze(q, max(d, 0.0), uTime, uSeed, 0.75 * mix(0.35, 1.0, uPower));
   float inner = smoothstep(-0.12, 0.02, d);
@@ -1238,7 +1255,7 @@ void main() {
   vec4 o = vec4(f.rgb * a, a);
   float halo = exp(-max(d, 0.0) * 3.5) * 0.14 * inner * uPower;
   o.rgb += vec3(1.0, 0.45, 0.1) * halo;
-  gl_FragColor = o * uStrength;
+  gl_FragColor = power(o);
 }`;
 export const EFFECTS = Object.keys(FRAG);
 

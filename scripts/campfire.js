@@ -62,6 +62,10 @@ uniform vec2 uCenter;
 // Крыши над огнём: глубина сцены, как у света Foundry (см. base-lighting в ядре).
 uniform sampler2D uDepth;
 uniform float uDepthAt;
+// Вырез (мост над огнём): там нет ни пламени, ни очага, ни искр, ни марева.
+uniform sampler2D uCut;
+uniform vec4 uBounds;
+float whole() { return 1.0 - texture2D(uCut, (vPos - uBounds.xy) / uBounds.zw).r; }
 float h2(vec2 p) { p = mod(p, 289.0); p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 float h3(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
 float n2(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f); return mix(mix(h2(i), h2(i + vec2(1, 0)), u.x), mix(h2(i + vec2(0, 1)), h2(i + vec2(1, 1)), u.x), u.y); }
@@ -105,17 +109,18 @@ uniform float uFlame, uMix, uPass, uOwn;
 // Картинка сцены до света — только второму проходу: ночью огонь освещает ею землю и фишки вокруг.
 uniform sampler2D uScene;
 uniform vec4 uK;
-uniform sampler2D uLines, uBody, uGas, uGlow, uCut;
-uniform vec4 uBounds;
+uniform sampler2D uLines, uBody, uGas, uGlow;
 vec2 cell(float k) { float y = floor(k / ${COLS}.0 + 0.001); return vec2(k - y * ${COLS}.0, y); }
 float tap(sampler2D s, vec2 uv, float k, float px) { return texture2D(s, (cell(k) + clamp(uv, 0.5 / px, 1.0 - 0.5 / px)) / vec2(${COLS}.0, ${ROWS}.0)).r; }
 float inside(vec2 uv) { vec2 k = step(vec2(0.0), uv) * step(uv, vec2(1.0)); return k.x * k.y; }
 vec3 flameTex(vec2 uv, vec2 k) {
   float b = inside(uv);
-  if (b < 0.5) return vec3(0.0);
-  return vec3(mix(tap(uLines, uv, k.x, 256.0), tap(uLines, uv, k.y, 256.0), uMix),
-              mix(tap(uBody, uv, k.x, 128.0), tap(uBody, uv, k.y, 128.0), uMix),
-              mix(tap(uGas, uv, k.x, 96.0), tap(uGas, uv, k.y, 96.0), uMix));
+  // Нити читаются везде, без проверки: у листа есть уменьшенные копии, и на краю кадра видеокарта
+  // брала самую мелкую — вокруг костра вставал прямоугольник из чёрточек.
+  vec3 o = vec3(mix(tap(uLines, uv, k.x, 256.0), tap(uLines, uv, k.y, 256.0), uMix) * b, 0.0, 0.0);
+  if (b > 0.5) o.yz = vec2(mix(tap(uBody, uv, k.x, 128.0), tap(uBody, uv, k.y, 128.0), uMix),
+                           mix(tap(uGas, uv, k.x, 96.0), tap(uGas, uv, k.y, 96.0), uMix));
+  return o;
 }
 float glowTex(vec2 uv, float layer) {
   if (inside(uv) < 0.5) return 0.0;
@@ -207,7 +212,7 @@ void main() {
   vec3 c = o.rgb + add;
   // Пересвет уходит в жёлто-белый плавно, без плоских пятен.
   c = min(c, 0.80) + 0.20 * (1.0 - exp(-max(c - 0.80, 0.0) / 0.28));
-  o = vec4(c, o.a) * min(uStrength, 1.0) * (1.0 - texture2D(uCut, (vPos - uBounds.xy) / uBounds.zw).r);
+  o = vec4(c, o.a) * min(uStrength, 1.0) * whole();
   // Нижний проход под дневной лампой приглушён: она разгоняет его до белого.
   gl_FragColor = uPass > 0.5 ? shine(o) : vec4(o.rgb * (1.0 - 0.40 * uLit * (1.0 - uNight)), o.a);
 }`;
@@ -251,11 +256,11 @@ void main() {
     // Ночью сами светятся угли, камни — от огня.
     vec4 g = vec4(ec * ea + vec3(1.0, 0.30, 0.04) * em * ho * 0.30, ea) + vec4(lit * 0.55 * (1.0 - 0.85 * uLit) * (1.0 - ea), 0.0);
     float ng = smoothstep(0.0, 0.4, uNight);
-    gl_FragColor = g * day.a * (ng + (1.0 - ng) * uLit * 0.95 * ea) * open() * min(uStrength, 1.0);
+    gl_FragColor = g * day.a * (ng + (1.0 - ng) * uLit * 0.95 * ea) * open() * min(uStrength, 1.0) * whole();
     return;
   }
   c *= mix(1.0, mix(0.80, 0.45, ea), uLit * (1.0 - uNight));
-  gl_FragColor = vec4(c, 1.0) * day.a * min(uStrength, 1.0);
+  gl_FragColor = vec4(c, 1.0) * day.a * min(uStrength, 1.0) * whole();
 }`;
 
 // Марево: горячий воздух преломляет всё, что под ним, — кипит на месте и тянется по ветру.
@@ -280,7 +285,7 @@ void main() {
   float k = uHaze * (0.85 + 0.6 * min(fr, 1.0)) * mix(0.30, 1.0, smoothstep(0.85, 1.5, d)) * min(1.0, uFlame * 1.5);
   vec2 off = o * 0.135 * k * uR * uGrid * uZoom / uScreen;
   vec3 col = texture2D(uScene, clamp(vUv + off, vec2(0.001), vec2(0.999))).rgb * (1.0 + 0.13 * z * k);
-  gl_FragColor = vec4(col, 1.0) * open() * smoothstep(${HAZE.toFixed(1)}, ${(HAZE - 0.2).toFixed(1)}, d);
+  gl_FragColor = vec4(col, 1.0) * open() * whole() * smoothstep(${HAZE.toFixed(1)}, ${(HAZE - 0.2).toFixed(1)}, d);
 }`;
 
 /** Кусок картинки сцены в запасную текстуру: читать и писать одну и ту же нельзя. */
@@ -367,7 +372,7 @@ uniform vec4 uPop[3]; uniform vec3 uPopB[3]; uniform vec2 uCoal[32];
 uniform float uJit;
 uniform vec4 uBounds;
 uniform sampler2D uMask;
-varying vec4 vA; varying vec4 vB; varying vec2 vUv;
+varying vec4 vA; varying vec4 vB; varying vec2 vUv; varying vec2 vCut;
 float h1(float x) { return fract(sin(x * 12.9898) * 43758.5453); }
 float gK, gD, gRise, gAmp, gSd, gVz;
 vec2 gP, gV, gDr, gUp;
@@ -385,7 +390,7 @@ vec2 pos(float u) {
   return p + sw * gAmp * smoothstep(0.0, 0.9, u);
 }
 void main() {
-  gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vA = vec4(0.0); vB = vec4(0.0); vUv = vec2(0.0);
+  gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vA = vec4(0.0); vB = vec4(0.0); vUv = vCut = vec2(0.0);
   float vis = step(a0.w, uAmount * 0.5 - 0.001);
   if (vis < 0.5) return;
   float kind = a0.x, grp = a0.y, num = a0.z;
@@ -482,15 +487,16 @@ void main() {
     vB = vec4(a1.x, a1.y, 1.0, wd / hs);
   }
   vA = vec4(cool, li, kind, lf);
+  vCut = ((uCenter + p * uR) * uGrid - uBounds.xy) / uBounds.zw;
   vec3 s = translationMatrix * vec3((uCenter + p * uR) * uGrid, 1.0);
   vUv = s.xy / uScreen;
   gl_Position = vec4((projectionMatrix * s).xy, 0.0, 1.0);
 }`;
 
 export const SPARK_FRAG = PRECISION + `
-varying vec4 vA; varying vec4 vB; varying vec2 vUv;
+varying vec4 vA; varying vec4 vB; varying vec2 vUv; varying vec2 vCut;
 uniform float uNight, uPass, uStrength, uDepthAt, uLit;
-uniform sampler2D uDepth;
+uniform sampler2D uDepth, uCut;
 vec3 heat(float h) {
   vec3 c = mix(vec3(0.16, 0.012, 0.0), vec3(0.72, 0.11, 0.008), smoothstep(0.0, 0.22, h));
   c = mix(c, vec3(1.0, 0.34, 0.03), smoothstep(0.16, 0.42, h));
@@ -518,7 +524,7 @@ void main() {
     float k = b * smoothstep(0.0, 0.35, li);
     o = vec4(c * g * vA.y * mix(0.26, 0.40, uNight) * (1.0 - k) + bc * k * max(1.0, vA.y), k * 0.6 * smoothstep(0.35, 0.80, vA.x));
   }
-  o *= min(uStrength, 1.0);
+  o *= min(uStrength, 1.0) * (1.0 - texture2D(uCut, vCut).r);
   // Под лампой днём искры рисует второй проход, под ней они зеленеют.
   if (uPass < 0.5) o *= 1.0 - 0.9 * uLit * (1.0 - uNight);
   else {
@@ -684,7 +690,8 @@ export function makeCampfire(region, { level, cut, bounds, center, radius, grid,
   const screen = new Float32Array([1, 1]), k = new Float32Array(4);
   const base = {
     uGrid: grid, uR: R, uCenter, uTime: 0, uNight: 0, uWind: 210, uStrength: 1, uFlame: 1, uLit: 0, uScreen: screen,
-    uPop: pop, uPopB: popB, uDepth: PIXI.Texture.EMPTY, uDepthAt: 0
+    uPop: pop, uPopB: popB, uDepth: PIXI.Texture.EMPTY, uDepthAt: 0,
+    uCut: cut, uBounds: new Float32Array([bounds.x, bounds.y, bounds.width, bounds.height])
   };
   const fire = { R, grid, level, at, pop, popB, screen, k, phase: phaseOf(region.id), rate: Math.min(1.25, Math.max(0.6, Math.pow(0.62 / R, 0.3))), calm: !!game.settings.get("core", "photosensitiveMode"), meshes: [], elevation: level?.elevation.base ?? 0, looks: {}, lit: 0, look: -1e6 };
 
@@ -705,8 +712,8 @@ export function makeCampfire(region, { level, cut, bounds, center, radius, grid,
 
   const ground = box(at, HEARTH * R * grid), wide = box(at, REACH * R * grid), near = box(at, HAZE * R * grid);
   const hearth = { uDay: assets.day, uFireL: assets.light, uEmber: assets.ember };
-  const camp = { uLines: assets.lines, uBody: assets.body, uGas: assets.gas, uGlow: assets.glow, uCut: cut, uBounds: new Float32Array([bounds.x, bounds.y, bounds.width, bounds.height]), uMix: 0, uK: k, uOwn: 0, uPass: 0, uScene: PIXI.Texture.EMPTY };
-  const coal = { uCoal: new Float32Array(COALS), uAmount: 1, uMin: 0.01, uPass: 0, uJit: 0, uMask: PIXI.Texture.WHITE, uBounds: new Float32Array([0, 0, 1, 1]) };
+  const camp = { uLines: assets.lines, uBody: assets.body, uGas: assets.gas, uGlow: assets.glow, uMix: 0, uK: k, uOwn: 0, uPass: 0, uScene: PIXI.Texture.EMPTY };
+  const coal = { uCoal: new Float32Array(COALS), uAmount: 1, uMin: 0.01, uPass: 0, uJit: 0, uMask: PIXI.Texture.WHITE };
   add(canvas.primary, ground, VERT, HEARTH_FRAG, { ...hearth, uPass: 0 }, { name: "hearth", kind: "hearth", layer: HEARTH_LAYER });
   add(canvas.primary, wide, VERT, CAMP, camp, { name: "campfire", kind: "camp", layer: ABOVE_TOKENS, sort: 1 });
   add(canvas.primary, sparks(), SPARK_VERT, SPARK_FRAG, coal, { name: "sparks", kind: "sparks", layer: ABOVE_TOKENS, sort: 2 });

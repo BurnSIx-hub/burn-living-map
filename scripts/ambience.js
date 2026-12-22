@@ -17,7 +17,7 @@
 //  • горящий тайл (blaze.js) звучит, как большой костёр, — по своей рамке.
 
 import { blazingShapes } from "./blaze.js";
-import { effectsOf, placesOf, FX_TYPE, PLACE_TYPE } from "./fx.js";
+import { effectsOf, laidOn, onReveal, placesOf, FX_TYPE, PLACE_TYPE } from "./fx.js";
 import { once } from "./clock.js";
 import { opt } from "./settings.js";
 
@@ -85,61 +85,87 @@ const SHOTS = { bells: "town-bells.mp3" };
 
 /* ------------------------------ Петля ------------------------------ */
 
-/** Одна запись по кругу: под конец следующая копия вступает, прежняя гаснет. */
+/** Не загрузилась запись — следующая попытка через столько мс, а не сразу. */
+const RETRY = 30_000;
+/** Столько мс тишины — и запись отпускается; снова подойдут — загрузится опять. */
+const IDLE = 60_000;
+/** О каждой негодной записи — одно предупреждение. */
+const broken = new Set();
+
+/**
+ * Одна запись по кругу: под конец следующая копия вступает, прежняя гаснет.
+ * Грузится, когда её впервые слышно, а не при входе на сцену: несжатая запись
+ * занимает десятки мегабайт.
+ */
 class Bed {
   constructor({ file, gain }) {
     this.src = DIR + file;
     this.gain = gain;
     this.level = 0;
-    this.alive = true;
+    /** Нынешнее звучание: сменилось или кончилось — опоздавшая загрузка узнаёт себя чужой. */
+    this.run = null;
     this.cur = null;
     this.timer = null;
+    this.idle = null;
   }
 
-  async start() {
-    // Первый проход — с случайного места: два одинаковых звука на разных сценах не в такт.
-    this.cur = await this.#voice(500, true);
-  }
-
-  async #voice(fadeIn, first) {
+  async #voice(run, fadeIn, first) {
     const s = new foundry.audio.Sound(this.src, { context: game.audio.environment, forceBuffer: true });
-    await s.load();
-    if (!this.alive) return null;
+    try {
+      await s.load();
+    } catch {
+      // Ниже: ядро и само помечает такой звук `failed`.
+    }
+    if (this.run !== run) return;
+    if (s.failed || !s.loaded) {
+      if (!broken.has(this.src)) console.warn(`${MODULE_ID} | sound failed to load: ${this.src}`);
+      broken.add(this.src);
+      this.timer = setTimeout(() => this.#voice(run, 500, true), RETRY);
+      return;
+    }
+    broken.delete(this.src);
+    // Первый проход — с случайного места: два одинаковых звука на разных сценах не в такт.
     const offset = first ? Math.random() * Math.max(0, s.duration - 2 * XF - 1) : 0;
     await s.play({ volume: 0, offset });
-    if (!this.alive) { s.stop(); return null; }
+    if (this.run !== run) return void s.stop();
+    this.cur = s;
     s.fade(this.level * this.gain, { duration: fadeIn });
-    const left = s.duration - offset - XF;
-    this.timer = setTimeout(() => this.#swap(), Math.max(1, left) * 1000);
-    return s;
+    this.timer = setTimeout(() => this.#swap(run), Math.max(1, s.duration - offset - XF) * 1000);
   }
 
-  async #swap() {
-    const old = this.cur;
-    old?.fade(0, { duration: XF * 1000 }).then(() => old.stop());
-    const next = await this.#voice(XF * 1000, false).catch(() => null);
-    if (this.alive) this.cur = next;
+  #swap(run) {
+    this.#hush(XF * 1000);
+    this.#voice(run, XF * 1000, false);
   }
 
-  set(level, ms = 250) {
-    if (Math.abs(level - this.level) < 0.005) return;
-    this.level = level;
-    this.cur?.fade(level * this.gain, { duration: ms });
-  }
-
-  stop(ms = 500) {
-    this.alive = false;
-    clearTimeout(this.timer);
+  /** Нынешняя копия гаснет и замолкает. */
+  #hush(ms) {
     const s = this.cur;
     this.cur = null;
     s?.fade(0, { duration: ms }).then(() => s.stop());
+  }
+
+  set(level, ms = 250) {
+    if (Math.abs(level - this.level) < 0.005 && (level > 0) === (this.level > 0)) return;
+    this.level = level;
+    this.cur?.fade(level * this.gain, { duration: ms });
+    clearTimeout(this.idle);
+    if (level > 0) {
+      if (!this.run) this.#voice((this.run = {}), 500, true);
+    } else if (this.run) this.idle = setTimeout(() => this.stop(), IDLE);
+  }
+
+  stop(ms = 500) {
+    this.run = null;
+    clearTimeout(this.timer);
+    clearTimeout(this.idle);
+    this.#hush(ms);
   }
 }
 
 /** Вариант — несколько слоёв с общей громкостью. */
 class Mix {
   constructor(layers) { this.beds = layers.map((l) => new Bed(l)); }
-  start() { return Promise.all(this.beds.map((b) => b.start().catch((err) => console.warn(`${MODULE_ID} | sound failed to load: ${b.src}`, err)))); }
   set(level, ms) { for (const b of this.beds) b.set(level, ms); }
   stop() { for (const b of this.beds) b.stop(); }
 }
@@ -162,6 +188,9 @@ function volumeOf(src) {
 
 /** Пересчитать громкость по нынешним слушателям. */
 const relisten = () => listen(canvas.ready ? canvas.sounds.getListenerPositions() : []);
+
+/** Нет токенов, чьими ушами слушать: Мастеру и на сцене без зрения звук идёт за камерой, игроку — нет. */
+const byCamera = () => game.user.isGM || !canvas.visibility.tokenVision;
 
 export function registerAmbience() {
   // Список мест для поведения «Звук внутри» (fx.js).
@@ -195,10 +224,7 @@ export function rebuildAmbience() {
     place?.mix.stop();
     place = null;
     if (want) {
-      const mix = new Mix(PLACES[want][0]);
-      place = { key: want, mix };
-      mix.set(PLACE_LOUD);
-      mix.start();
+      place = { key: want, mix: new Mix(PLACES[want][0]) };
     }
   }
 
@@ -216,10 +242,8 @@ export function rebuildAmbience() {
   for (const [k, regions] of inside) {
     let z = indoors.get(k);
     if (!z) {
-      const mix = new Mix(PLACES[k][0]);
-      z = { mix, regions: [] };
+      z = { mix: new Mix(PLACES[k][0]), regions: [] };
       indoors.set(k, z);
-      mix.start().then(() => listen(canvas.sounds.getListenerPositions()));
     }
     z.regions = regions;
   }
@@ -246,14 +270,12 @@ export function rebuildAmbience() {
   for (const [id, g] of groups) {
     let z = zones.get(id);
     if (!z) {
-      const mix = new Mix(ZONES[g.effect].variants[g.v]);
-      z = { mix, reach: ZONES[g.effect].reach, regions: [] };
+      z = { mix: new Mix(ZONES[g.effect].variants[g.v]), reach: ZONES[g.effect].reach, regions: [] };
       zones.set(id, z);
-      mix.start().then(() => listen(canvas.sounds.getListenerPositions()));
     }
     z.regions = g.regions;
   }
-  listen(canvas.ready ? canvas.sounds.getListenerPositions() : []);
+  relisten();
 }
 
 /** Что звучит и как громко: `api.sounding()` в консоли. */
@@ -275,18 +297,26 @@ function stopAll() {
   indoors.clear();
 }
 
+/** Этаж слушателя: тот, что на экране, а если токен не на его высоте — этаж по высоте. */
+function levelOf({ elevation }) {
+  const at = (l) => elevation >= l.elevation.bottom && elevation < l.elevation.top;
+  if (!Number.isFinite(elevation) || !canvas.level || at(canvas.level)) return canvas.level?.id;
+  return [...canvas.scene.levels].find(at)?.id ?? canvas.level.id;
+}
+
 /** Громкость каждой области по ближайшему слушателю: внутри — полная, к `reach` — ноль. */
 function listen(listeners) {
   if (!canvas.ready) return;
   // Слушать некому (у Мастера не выбран токен) — слышно то, что в середине экрана.
-  if (!listeners?.length) listeners = [{ x: canvas.stage.pivot.x, y: canvas.stage.pivot.y }];
+  if (!listeners?.length) listeners = byCamera() ? [{ x: canvas.stage.pivot.x, y: canvas.stage.pivot.y }] : [];
+  listeners = listeners.map((p) => ({ x: p.x, y: p.y, level: levelOf(p) }));
   // Внутри места: его звук, звук сцены — тем тише, чем глубже зашли все слушатели.
   // Громкость места — своей области (у нескольких областей одного звука — самой громкой рядом).
   if (indoors.size) {
     const step = DOORSTEP * canvas.grid.size;
     const depth = (r, p) => Math.max(0, 1 - distance(r, p) / step);
     const levels = new Map([...indoors.keys()].map((k) => [k, 0]));
-    let outside = 0;
+    let outside = listeners.length ? 0 : 1;
     for (const p of listeners) {
       let here = 0;
       for (const [k, z] of indoors) {
@@ -310,7 +340,7 @@ function listen(listeners) {
       const vol = volumeOf(r);
       if (vol <= 0) continue;
       let near = Infinity;
-      for (const p of listeners ?? []) {
+      for (const p of listeners) {
         near = Math.min(near, distance(r, p));
         if (near === 0) break;
       }
@@ -321,9 +351,10 @@ function listen(listeners) {
   }
 }
 
-/** От точки до области (или до области поведения): 0 внутри, иначе до ближайшего края. */
+/** От слушателя до области (или до области поведения): 0 внутри, иначе до ближайшего края. С другого этажа не слышно. */
 function distance(src, p) {
   const region = src.region ?? src;
+  if (p.level && !region.includedInLevel(p.level)) return Infinity;
   if (region.polygonTree?.testPoint(p)) return 0;
   let best = Infinity;
   for (const poly of region.polygons ?? []) {
@@ -456,6 +487,7 @@ Hooks.on("getSceneControlButtons", (controls) => {
 Hooks.on("soundsRefresh", (layer, listeners) => listen(listeners));
 // Без слушателей звук идёт за камерой.
 Hooks.on("canvasPan", () => {
+  if (!byCamera()) return;
   const listeners = canvas.sounds?.getListenerPositions?.() ?? [];
   if (!listeners.length) listen(listeners);
 });
@@ -465,12 +497,15 @@ Hooks.on("updateScene", (scene, changes) => {
   if (scene === canvas.scene && changes.flags?.[MODULE_ID] && "ambience" in changes.flags[MODULE_ID]) rebuildAmbience();
 });
 const again = once(() => rebuildAmbience());
+/** Есть ли у области что озвучить; скрытую тоже считаем: её могли скрыть этой самой правкой. */
+const sounds = (region) => laidOn(region).length > 0 || !!region.flags?.[MODULE_ID]?.place || region.behaviors.some((b) => b.type === PLACE_TYPE);
 for (const hook of ["createRegion", "updateRegion", "deleteRegion"]) {
   Hooks.on(hook, (region, changes) => {
     if (region.parent !== canvas.scene) return;
-    if (effectsOf(region).length || placesOf(region).length || hook === "updateRegion" && changes.flags?.[MODULE_ID]) again();
+    if (sounds(region) || hook === "updateRegion" && changes.flags?.[MODULE_ID]) again();
   });
 }
+onReveal((region) => { if (sounds(region)) again(); });
 for (const hook of ["createRegionBehavior", "updateRegionBehavior", "deleteRegionBehavior"]) {
   Hooks.on(hook, (behavior) => {
     if ([FX_TYPE, PLACE_TYPE].includes(behavior.type) && behavior.parent?.parent === canvas.scene) again();

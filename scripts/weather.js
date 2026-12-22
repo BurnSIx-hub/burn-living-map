@@ -11,8 +11,9 @@
 
 import { VERT } from "./shaders.js";
 import { surfaceAt } from "./particles.js";
-import { hasEffect, watchEffects } from "./fx.js";
-import { opt } from "./settings.js";
+import { floorPicture, isUpper } from "./tiles.js";
+import { CUT, hasEffect, watchEffects } from "./fx.js";
+import { opt, weatherPower } from "./settings.js";
 
 const MODULE_ID = "burn-living-map";
 const SNOW = { snow: 1, blizzard: 2.2 };
@@ -38,6 +39,12 @@ let wind = 0;
 
 const on = () => opt("enabled") && opt("groundWeather");
 
+/** Высота пола этажа на экране: погода лежит на нём, а не на земле под его картинкой. */
+const floorHere = () => canvas.level?.elevation.base ?? 0;
+
+/** Картинка пола верхнего этажа: где она прозрачна, пола нет. У нижнего этажа — null. */
+const upperFloor = () => (isUpper() ? floorPicture() : null);
+
 /* ------------------------------ Сборка ------------------------------ */
 
 export function rebuildWeather() {
@@ -51,7 +58,7 @@ export function rebuildWeather() {
     drifts = new PIXI.Container();
     drifts.name = `${MODULE_ID}.drifts`;
     drifts.eventMode = "none";
-    drifts.elevation = 0;
+    drifts.elevation = floorHere();
     drifts.sortLayer = GROUND;
     drifts.sort = 0;
     canvas.primary.addChild(drifts);
@@ -78,9 +85,10 @@ function clearWeather() {
   sheen = null;
 }
 
-/** Тайлы-крыши: Foundry не пускает под них погоду. */
+/** Тайлы-крыши: Foundry не пускает под них погоду. Крыши ниже этого этажа его не накрывают. */
 function roofs() {
-  return (canvas.tiles?.placeables ?? []).filter((t) => t.document.restrictions?.weather && !t.document.hidden && t.mesh && !t.mesh.destroyed);
+  const floor = floorHere();
+  return (canvas.tiles?.placeables ?? []).filter((t) => t.document.restrictions?.weather && !t.document.hidden && (t.document.elevation ?? 0) >= floor && t.mesh && !t.mesh.destroyed);
 }
 
 function underRoof(x, y, list) {
@@ -347,11 +355,13 @@ function pickTexture(power) {
 
 function spawnDrift(view, grid, list, power) {
   const r = canvas.dimensions.sceneRect;
+  const upper = upperFloor();
   for (let tries = 0; tries < 6; tries++) {
     const x = view.l + Math.random() * (view.r - view.l);
     const y = view.t + Math.random() * (view.b - view.t);
     if (!r.contains(x, y)) continue;
     if (surfaceAt(x, y) || underRoof(x, y, list)) continue;
+    if (upper && !upper.containsCanvasPoint({ x, y }, 0.5)) continue;
     const { kind, tex } = pickTexture(power);
     const s = new PIXI.Sprite(tex);
     s.anchor.set(0.5);
@@ -375,7 +385,7 @@ function stepDrifts(dt, power) {
   const grid = canvas.grid.size;
   const view = viewRect();
   const cells = ((view.r - view.l) * (view.b - view.t)) / (grid * grid);
-  const want = DRIFT_RATE * power * opt("strength") * (cells / 100) * dt;
+  const want = DRIFT_RATE * power * weatherPower() * opt("strength") * (cells / 100) * dt;
   // Дробная часть — с вероятностью: на маленьком экране сугроб раз в несколько секунд.
   let n = Math.floor(want) + (Math.random() < want % 1 ? 1 : 0);
   const list = n ? roofs() : [];
@@ -418,7 +428,8 @@ varying vec2 vPos;
 uniform sampler2D uMask;
 uniform vec4 uBounds;
 uniform float uTime, uGrid, uStrength, uHeavy;
-float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+// По модулю 289, как в shaders.js: время в аргументе за минуты съедало точность.
+float hash(vec2 p) { p = mod(p, 289.0); p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 float noise(vec2 p) {
   vec2 i = floor(p), f = fract(p);
   vec2 u = f * f * (3.0 - 2.0 * f);
@@ -472,7 +483,7 @@ void main() {
   float sh = hash(sc + floor(t * 4.0 * uHeavy));
   vec2 sp = (sc + vec2(hash(sc + 1.1), hash(sc + 2.9))) / 6.0;
   o.rgb += refl * smoothstep(0.035, 0.0, length(p - sp)) * step(0.9, sh) * 0.3 * damp;
-  gl_FragColor = o * uStrength * m;
+  gl_FragColor = o * min(uStrength, max(1.0, 1.0 / max(o.a, 0.001))) * m;
 }`;
 
 function wetFloor(heavy) {
@@ -488,7 +499,7 @@ function wetFloor(heavy) {
   const mesh = new PIXI.Mesh(geometry, shader);
   mesh.name = `${MODULE_ID}.wet`;
   mesh.eventMode = "none";
-  mesh.elevation = 0;
+  mesh.elevation = floorHere();
   mesh.sortLayer = 1;
   mesh.sort = -1;
   canvas.primary.addChild(mesh);
@@ -496,9 +507,26 @@ function wetFloor(heavy) {
 }
 
 /** Эффекты, на которых луж не бывает. */
-const DRY = ["water", "waterfall", "lava", "swamp", "fire", "rift"];
+const DRY = ["water", "waterfall", "fountain", "lava", "swamp", "fire", "rift"];
 
-/** Белое — куда падает дождь; крыши и вода, лава, болото — чёрные. */
+/** Залить области одним цветом. */
+function fill(root, regions, color) {
+  const g = root.addChild(new PIXI.Graphics());
+  g.beginFill(color, 1);
+  for (const reg of regions) {
+    const tri = reg.triangulation;
+    if (!tri?.indices?.length) continue;
+    const v = tri.vertices, ix = tri.indices;
+    for (let k = 0; k < ix.length; k += 3) {
+      const pts = [];
+      for (let j = 0; j < 3; j++) pts.push(v[2 * ix[k + j]], v[2 * ix[k + j] + 1]);
+      g.drawPolygon(pts);
+    }
+  }
+  g.endFill();
+}
+
+/** Белое — куда падает дождь; крыши и вода, лава, болото этого этажа — чёрные. */
 function dryMask(r) {
   const s = MASK_SCALE;
   const w = Math.max(4, Math.ceil(r.width * s)), h = Math.max(4, Math.ceil(r.height * s));
@@ -506,8 +534,26 @@ function dryMask(r) {
   const root = new PIXI.Container();
   root.scale.set(s);
   root.position.set(-r.x * s, -r.y * s);
-  const sky = root.addChild(new PIXI.Graphics());
-  sky.beginFill(0xffffff, 1).drawRect(r.x, r.y, r.width, r.height).endFill();
+  const upper = upperFloor();
+  if (upper) {
+    // Верхний этаж мокнет только там, где есть его пол: белым — непрозрачное картинки.
+    const sp = root.addChild(new PIXI.Sprite(upper.texture));
+    sp.anchor.copyFrom(upper.anchor);
+    sp.position.copyFrom(upper.position);
+    sp.scale.copyFrom(upper.scale);
+    sp.rotation = upper.rotation;
+    const white = new PIXI.ColorMatrixFilter();
+    white.matrix = [0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
+    sp.filters = [white];
+  } else {
+    const sky = root.addChild(new PIXI.Graphics());
+    sky.beginFill(0xffffff, 1).drawRect(r.x, r.y, r.width, r.height).endFill();
+  }
+  // Мост над водой мокнет, как пол; крыши — последними: под ними сухо всё.
+  const level = canvas.level?.id;
+  const here = canvas.scene.regions.filter((reg) => !level || reg.includedInLevel(level));
+  fill(root, here.filter((reg) => hasEffect(reg, DRY)), 0x000000);
+  fill(root, here.filter((reg) => hasEffect(reg, [CUT])), 0xffffff);
   // Место, размер и поворот — из документа тайла, не из меша: в хуке
   // `updateScene` (Мастер включил дождь) меш стоит ещё в своих координатах
   // (середина — в половине размера), и лужи выходили в домах.
@@ -516,7 +562,7 @@ function dryMask(r) {
     if (!m.texture?.valid) continue;
     const d = t.document;
     const sp = root.addChild(new PIXI.Sprite(m.texture));
-    sp.anchor.set(0.5, 0.5);
+    sp.anchor.set(d.texture?.anchorX ?? 0.5, d.texture?.anchorY ?? 0.5);
     sp.position.set(d.x, d.y);
     sp.width = d.width;
     sp.height = d.height;
@@ -525,20 +571,6 @@ function dryMask(r) {
     sp.angle = d.rotation ?? 0;
     sp.tint = 0x000000;
   }
-  const wet = root.addChild(new PIXI.Graphics());
-  wet.beginFill(0x000000, 1);
-  for (const reg of canvas.scene.regions) {
-    if (!hasEffect(reg, DRY)) continue;
-    const tri = reg.triangulation;
-    if (!tri?.indices?.length) continue;
-    const v = tri.vertices, ix = tri.indices;
-    for (let k = 0; k < ix.length; k += 3) {
-      const pts = [];
-      for (let j = 0; j < 3; j++) pts.push(v[2 * ix[k + j]], v[2 * ix[k + j] + 1]);
-      wet.drawPolygon(pts);
-    }
-  }
-  wet.endFill();
   canvas.app.renderer.render(root, { renderTexture: rt, clear: true });
   root.destroy({ children: true });
   return rt;
@@ -553,7 +585,7 @@ function tick() {
   if (sheen && !sheen.mesh.destroyed) {
     const u = sheen.mesh.shader.uniforms;
     u.uTime = wetTime = (wetTime + dt) % 3600;
-    u.uStrength = opt("strength");
+    u.uStrength = opt("strength") * weatherPower();
   }
 }
 
@@ -574,5 +606,15 @@ export function registerWeather() {
       if (doc.parent === canvas.scene && (doc.restrictions?.weather || hook === "updateTile" && changes.restrictions)) again();
     });
   }
-  watchEffects(DRY, again);
+  // Картинка новой крыши грузится сколько угодно: место под ней сухое с того мига, как она встала.
+  Hooks.on("drawTile", (tile) => {
+    if (canvas.ready && tile.document?.parent === canvas.scene && tile.document.restrictions?.weather) again();
+  });
+  watchEffects([...DRY, CUT], again);
+}
+
+/** Видеокарта сбросилась: запечённые картинки сугробов пусты, рисовать заново. */
+export function forgetDrifts() {
+  for (const t of textures ?? []) t.tex.destroy(true);
+  textures = null;
 }

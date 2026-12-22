@@ -3,8 +3,10 @@
 // Цвет норы и кучки берётся с картинки пола под ней: в траве — травянистый край
 // и бурая земля, на песке — песчаная, на снегу — белёсая.
 //
-// Норы — флаг сцены `burrows` (пишет активный Мастер), поэтому видны всем и
-// остаются после перезагрузки. Засыпать — кнопка в окне сцены, вкладка «Окружение»,
+// Норы — флаг сцены `burrows` (пишет активный Мастер, какую бы сцену он ни смотрел),
+// поэтому видны всем и остаются после перезагрузки. Скрытый токен нор не оставляет:
+// нора выдала бы его игрокам.
+// Засыпать — кнопка в окне сцены, вкладка «Окружение»,
 // или `game.modules.get("burn-living-map").api.clearBurrows()`.
 
 import { surfaceAt } from "./particles.js";
@@ -28,8 +30,14 @@ const layers = new Map();
 const sprites = new Map();
 /** Записи нор по очереди: две подряд читали бы один и тот же список, и одна терялась. */
 let queue = Promise.resolve();
-/** Последнее действие движения каждого токена: от него понятно, где он нырнул. */
+/** Последнее действие движения каждого токена на всех сценах (по uuid): от него понятно, где он нырнул. */
 const actions = new Map();
+/**
+ * Откуда и каким действием ходил каждый токен (по uuid): отмена хода возвращает его туда и в то же
+ * действие, а вырытое этим ходом засыпается. Помним последние TRAIL ходов.
+ */
+const trails = new Map();
+const TRAIL = 30;
 const colors = new Map();
 
 const loc = (k) => game.i18n.localize(`BLM.${k}`);
@@ -37,8 +45,8 @@ const isGM = () => game.users.activeGM?.isSelf ?? false;
 
 /* ------------------------------ Где копали ------------------------------ */
 
-function centerOf(pos) {
-  const g = canvas.grid;
+function centerOf(scene, pos) {
+  const g = scene.grid;
   return { x: pos.x + ((pos.width ?? 1) * g.sizeX) / 2, y: pos.y + ((pos.height ?? 1) * g.sizeY) / 2 };
 }
 
@@ -46,21 +54,49 @@ function sizeOf(pos) {
   return Math.max(pos.width ?? 1, pos.height ?? 1);
 }
 
-/** Мастер дописывает норы в сцену; рядом со старой новую не роет. */
-function dig(scene, spots) {
-  if (!isGM() || !spots.length) return;
-  queue = queue.then(() => digNow(scene, spots)).catch((err) => console.warn(`${MODULE_ID} | could not save a burrow`, err));
+/** Запомнить ход: место и действие до него. В `pits` лягут норы, что он оставил. */
+function remember(doc, { x, y }, action) {
+  const trail = trails.get(doc.uuid) ?? [];
+  const step = { x, y, action, pits: [] };
+  trail.push(step);
+  trails.set(doc.uuid, trail.slice(-TRAIL));
+  return step;
 }
 
-async function digNow(scene, spots) {
+/** Ход отменён, токен снова в `x, y`: норы отменённых ходов засыпать, прежнее действие вернуть. */
+function recall(doc, { x, y }) {
+  const trail = trails.get(doc.uuid) ?? [];
+  const i = trail.findLastIndex((s) => s.x === x && s.y === y);
+  if (i < 0) return undefined;
+  const undone = trail.splice(i);
+  if (isGM()) save(() => fillIn(doc.parent, undone.flatMap((s) => s.pits)));
+  return undone[0].action;
+}
+
+const save = (job) => { queue = queue.then(job).catch((err) => console.warn(`${MODULE_ID} | could not save a burrow`, err)); };
+
+/** Мастер дописывает норы в сцену; рядом со старой новую не роет. Вырытое — в `pits`. */
+function dig(scene, spots, pits) {
+  if (isGM() && spots.length) save(() => digNow(scene, spots, pits));
+}
+
+async function fillIn(scene, pits) {
+  const list = scene.flags?.[MODULE_ID]?.burrows ?? [];
+  const left = list.filter((b) => !pits.some((p) => p.seed === b.seed && p.x === b.x && p.y === b.y));
+  if (left.length < list.length) await scene.setFlag(MODULE_ID, "burrows", left);
+}
+
+async function digNow(scene, spots, pits) {
   const list = [...(scene.flags?.[MODULE_ID]?.burrows ?? [])];
   const before = list.length;
-  const g = canvas.grid.size;
+  const g = scene.grid.size;
   for (const s of spots) {
     // В воде, лаве и болоте норы не остаётся.
-    if (surfaceAt(s.x, s.y, s.level)) continue;
-    if (list.some((b) => Math.hypot(b.x - s.x, b.y - s.y) < g * SAME)) continue;
-    list.push({ x: Math.round(s.x), y: Math.round(s.y), size: s.size, seed: Math.floor(Math.random() * 1e6), level: s.level ?? null });
+    if (surfaceAt(s.x, s.y, s.level, scene)) continue;
+    if (list.some((b) => (b.level ?? null) === (s.level ?? null) && Math.hypot(b.x - s.x, b.y - s.y) < g * SAME)) continue;
+    const pit = { x: Math.round(s.x), y: Math.round(s.y), size: s.size, seed: Math.floor(Math.random() * 1e6), level: s.level ?? null };
+    list.push(pit);
+    pits.push(pit);
   }
   if (list.length === before) return;
   await scene.setFlag(MODULE_ID, "burrows", list.slice(-KEEP));
@@ -95,7 +131,9 @@ function mix(a, b, f) {
  */
 function groundColor(x, y, levelId) {
   const floor = floorOf(levelId);
-  const key = `${canvas.scene.id}:${levelId ?? ""}:${Math.round(x / 10)}:${Math.round(y / 10)}`;
+  // Сменили картинку пола — цвет другой.
+  const pictures = (canvas.primary.levelTextures ?? []).map((m) => m.texture?.baseTexture?.uid ?? "").join(",");
+  const key = `${canvas.scene.id}:${levelId ?? ""}:${pictures}:${Math.round(x / 10)}:${Math.round(y / 10)}`;
   if (colors.has(key)) return colors.get(key);
   let out = 0x6b5038;
   try {
@@ -234,7 +272,9 @@ float height(vec2 p, out float soil, out float gap) {
   if (t < 1.0) h -= uShaft * smoothstep(0.55, 0.15, tc);
   // Валик по краю: выше со стороны горки.
   float toward = dot(dir, normalize(uHeap)) * 0.5 + 0.5;
-  float rim = exp(-pow((d - R * 1.07) / (0.15 + 0.06 * toward), 2.0));
+  // Не pow: у отрицательного числа его нет, и часть видеокарт рисует черноту.
+  float off = (d - R * 1.07) / (0.15 + 0.06 * toward);
+  float rim = exp(-off * off);
   h += rim * (0.16 + 0.12 * toward) * (0.65 + 0.7 * fbm(p * 5.0));
   // Горка: основание неровное, на ней комья.
   vec2 q = p - uHeap;
@@ -410,7 +450,8 @@ function floorOf(levelId) {
   return Number.isFinite(v) ? v : 0;
 }
 
-function clearPits() {
+/** Убрать картинки норы; звать и после сброса видеокарты: нарисованное в её памяти пропало. */
+export function clearPits() {
   for (const l of layers.values()) if (!l.destroyed) l.destroy({ children: true, texture: true, baseTexture: true });
   layers.clear();
   sprites.clear();
@@ -418,22 +459,27 @@ function clearPits() {
 
 const keyOf = (b) => `${b.x}:${b.y}:${b.seed}:${b.size ?? 1}:${b.level ?? ""}`;
 
+/** Виден ли этаж с того, что на экране; нора без этажа (старая запись) — на земле, видна всегда. */
+function levelSeen(id) {
+  if (!id || !canvas.level || id === canvas.level.id) return true;
+  return canvas.level.visibility?.levels?.has(id) ?? true;
+}
+
 /**
- * Норы по этажам: каждая лежит на полу своего этажа. С нижнего этажа норы верхних
- * не видны (Foundry 14 при смене этажа перерисовывает холст — тогда и отбираем);
- * нижние под верхним закрывает картинка его пола. Готовые норы не перерисовываются:
+ * Норы по этажам: каждая лежит на полу своего этажа. Рисуются норы видимых отсюда
+ * этажей (Foundry 14 при смене этажа перерисовывает холст — тогда и отбираем); нижние
+ * под верхним закрывает картинка его пола. Готовые норы не перерисовываются:
  * новая нора — один новый спрайт.
  */
 export function drawBurrows() {
   if (!canvas.ready || !canvas.primary || !opt("enabled")) return clearPits();
   const list = canvas.scene?.flags?.[MODULE_ID]?.burrows ?? [];
   if (!list.length) return clearPits();
-  const here = floorOf(canvas.level?.id);
   const keep = new Set();
   const grid = canvas.grid.size;
   for (const b of list) {
+    if (!levelSeen(b.level)) continue;
     const floor = floorOf(b.level);
-    if (floor > here) continue;
     const key = keyOf(b);
     keep.add(key);
     if (sprites.has(key)) continue;
@@ -461,9 +507,10 @@ export function drawBurrows() {
 /* ------------------------------ Хуки ------------------------------ */
 
 export function registerBurrows() {
+  Hooks.once("ready", () => {
+    for (const scene of game.scenes) for (const t of scene.tokens) actions.set(t.uuid, t.movementAction);
+  });
   Hooks.on("canvasReady", () => {
-    actions.clear();
-    for (const t of canvas.tokens?.placeables ?? []) actions.set(t.id, t.document.movementAction);
     // Картинки пола могут догрузиться позже холста: цвет возьмём, когда всё на месте.
     setTimeout(() => drawBurrows(), 0);
   });
@@ -476,32 +523,44 @@ export function registerBurrows() {
 
   // Шёл по пути: где сменилось «копает» на другое или обратно — там нора.
   Hooks.on("moveToken", (doc, movement) => {
-    if (doc.parent !== canvas.scene) return;
-    let prev = actions.get(doc.id) ?? doc._source?.movementAction ?? "walk";
+    const scene = doc.parent;
+    if (!scene) return;
+    let prev = actions.get(doc.uuid) ?? "walk";
+    // Отмена хода возвращает токен, а не роет.
+    if (movement.method === "undo") {
+      actions.set(doc.uuid, recall(doc, movement.passed?.waypoints?.at(-1) ?? movement.destination) ?? prev);
+      return;
+    }
     let at = movement.origin;
+    const step = remember(doc, at, prev);
     const spots = [];
     for (const wp of movement.passed?.waypoints ?? []) {
-      const act = wp.action ?? prev;
-      if ((act === BURROW) !== (prev === BURROW) && at) spots.push({ ...centerOf(at), size: sizeOf(at), level: at.level ?? doc.level ?? null });
+      // Перенос идёт своим действием: под землёй токен или нет, он не меняет.
+      const act = CONFIG.Token.movement.actions[wp.action]?.teleport ? prev : wp.action ?? prev;
+      if ((act === BURROW) !== (prev === BURROW) && at) spots.push({ ...centerOf(scene, at), size: sizeOf(at), level: at.level ?? doc.level ?? null });
       prev = act;
       at = wp;
     }
-    actions.set(doc.id, prev);
-    dig(doc.parent, spots);
+    actions.set(doc.uuid, prev);
+    if (!doc.hidden) dig(scene, spots, step.pits);
   });
 
   // Сменил действие на месте: зарылся или вылез тут же.
-  Hooks.on("updateToken", (doc, changes) => {
-    if (doc.parent !== canvas.scene || !("movementAction" in changes)) return;
+  Hooks.on("updateToken", (doc, changes, options) => {
+    const scene = doc.parent;
+    if (!scene || !("movementAction" in changes)) return;
     if ("x" in changes || "y" in changes) return;
-    const prev = actions.get(doc.id);
+    const prev = actions.get(doc.uuid);
     const now = changes.movementAction;
-    actions.set(doc.id, now);
-    if (prev === undefined || (prev === BURROW) === (now === BURROW)) return;
-    dig(doc.parent, [{ ...centerOf(doc), size: sizeOf(doc), level: doc.level ?? null }]);
+    actions.set(doc.uuid, now);
+    if (options?.isUndo) { recall(doc, doc._source); return; }
+    const step = remember(doc, doc._source, prev ?? now);
+    if (prev === undefined || doc.hidden || (prev === BURROW) === (now === BURROW)) return;
+    // По записи, а не по виду: пока токен едет, `doc.x` — место на экране, а не то, где он встал.
+    dig(scene, [{ ...centerOf(scene, doc._source), size: sizeOf(doc._source), level: doc.level ?? null }], step.pits);
   });
-  Hooks.on("createToken", (doc) => { if (doc.parent === canvas.scene) actions.set(doc.id, doc.movementAction); });
-  Hooks.on("deleteToken", (doc) => actions.delete(doc.id));
+  Hooks.on("createToken", (doc) => actions.set(doc.uuid, doc.movementAction));
+  Hooks.on("deleteToken", (doc) => { actions.delete(doc.uuid); trails.delete(doc.uuid); });
 
   // Окно сцены, «Окружение»: засыпать норы.
   Hooks.on("renderSceneConfig", (app, element) => {

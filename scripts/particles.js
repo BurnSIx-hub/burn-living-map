@@ -181,6 +181,13 @@ function maple(g, s) {
   g.quadraticCurveTo(s * 0.05, s * 0.5, s * 0.02, s * 0.98);
 }
 
+/** Видеокарта сбросилась: нарисованные частицы пусты, рисовать заново. Зовёт main.js. */
+export function forgetParticles() {
+  clearParticles();
+  for (const t of Object.values(textures).flat()) t.destroy(true);
+  for (const k of Object.keys(textures)) delete textures[k];
+}
+
 function texturesReady() {
   if (textures.leaves && !textures.leaves[0].destroyed) return;
   textures.leaves = leafTextures();
@@ -392,25 +399,23 @@ function dryAll() {
 /** Области, в которые можно ступить, вырезы первыми: список один до правки областей. */
 let surfaces = null;
 const SURFACES = ["cut", ...WET];
-function surfaceList() {
-  if (surfaces) return surfaces;
-  surfaces = [];
-  for (const region of canvas.scene?.regions ?? []) {
+function surfacesOf(scene) {
+  const list = [];
+  for (const region of scene?.regions ?? []) {
     const own = effectsOf(region).map((s) => s.effect).filter((e) => SURFACES.includes(e));
     if (!own.length) continue;
     const effect = own.includes("cut") ? "cut" : own[0];
-    surfaces.push({ region, effect: effect === "waterfall" || effect === "fountain" ? "water" : effect });
+    list.push({ region, effect: effect === "waterfall" || effect === "fountain" ? "water" : effect });
   }
-  surfaces.sort((a, b) => (b.effect === "cut") - (a.effect === "cut"));
-  return surfaces;
+  return list.sort((a, b) => (b.effect === "cut") - (a.effect === "cut"));
 }
 
 /**
  * Что под точкой: эффект области «Wild Canvas» (вода, болото, лава, огонь) или
  * null — земля. Вырез (мост) сверху — тоже земля. Считаются области уровня `level`.
  */
-export function surfaceAt(x, y, level = canvas.level?.id) {
-  for (const { region, effect } of surfaceList()) {
+export function surfaceAt(x, y, level = canvas.level?.id, scene = canvas.scene) {
+  for (const { region, effect } of scene === canvas.scene ? (surfaces ??= surfacesOf(scene)) : surfacesOf(scene)) {
     if (level && !region.includedInLevel(level)) continue;
     if (region.polygonTree?.testPoint({ x, y })) return effect === "cut" ? null : effect;
   }
@@ -511,9 +516,11 @@ function step() {
     for (const s of sources) {
       const doc = s.tile.document;
       const { x, y, width, height } = doc;
-      // У Картографа x, y тайла — середина (anchor 0.5); у своих тайлов — угол.
-      const cx = (doc.texture?.anchorX ?? 0) === 0.5 ? x : x + width / 2;
-      const cy = (doc.texture?.anchorY ?? 0) === 0.5 ? y : y + height / 2;
+      // x, y тайла — его точка привязки, вокруг неё он и повёрнут: середина — в стороне.
+      const ox = (0.5 - (doc.texture?.anchorX ?? 0.5)) * width, oy = (0.5 - (doc.texture?.anchorY ?? 0.5)) * height;
+      const turn = Math.toRadians(doc.rotation || 0);
+      const cx = x + ox * Math.cos(turn) - oy * Math.sin(turn);
+      const cy = y + ox * Math.sin(turn) + oy * Math.cos(turn);
       if (cx < view.l || cx > view.r || cy < view.t || cy > view.b) continue;
       if (!s.tile.mesh?.visible || !s.tile.visible) continue;
       s.acc += dt * RATE[s.kind] * d * Math.sqrt(Math.max(width, height) / (grid * 4));
@@ -923,22 +930,24 @@ function glow(src, x, y, grid, { size = 0.5, life = 1.2, tint = 0xff6a1a, alpha 
 
 /**
  * Кольцо пламени вокруг токена — меш с шейдером, рисуется попиксельно и потому
- * чёткое на любом приближении. Не собралось — `false`, тогда горит спрайтами.
+ * чёткое на любом приближении. `rx`, `ry` — полуоси токена: вытянутый горит овалом.
+ * Не собралось — `false`, тогда горит спрайтами.
  */
-function torch(r) {
+function torch(rx, ry) {
   try {
-    const R = r * 2.1;
+    // Языки вверх достают до 2,5 полуоси; квадрат меньше срезал бы их прямой линией.
+    const X = rx * REACH, Y = ry * REACH;
     const geometry = new PIXI.Geometry()
-      .addAttribute("aVertexPosition", new Float32Array([-R, -R, R, -R, R, R, -R, R]), 2)
+      .addAttribute("aVertexPosition", new Float32Array([-X, -Y, X, -Y, X, Y, -X, Y]), 2)
       .addIndex(new Uint16Array([0, 1, 2, 0, 2, 3]));
     const shader = PIXI.Shader.from(VERT, TOKEN_FIRE, {
-      uTime: Math.random() * 100, uRadius: r, uPower: 0, uSeed: Math.random() * 50,
+      uTime: Math.random() * 100, uHalf: new Float32Array([rx, ry]), uPower: 0, uSeed: Math.random() * 50,
       uStrength: opt("strength")
     });
     const mesh = new PIXI.Mesh(geometry, shader);
     mesh.eventMode = "none";
     over.addChildAt(mesh, 0);
-    return { mesh, r, power: 0 };
+    return { mesh, rx, ry, power: 0 };
   } catch (err) {
     console.warn(`${MODULE_ID} | token flame shader failed, falling back to sprites`, err);
     return false;
@@ -958,11 +967,14 @@ function fireRing(token) {
   return token.document.ring?.enabled ? RING_EDGE : PLAIN_EDGE;
 }
 const RING_EDGE = 0.8, PLAIN_EDGE = 0.9;
+/** Полуразмер полотна пламени в полуосях токена. */
+const REACH = 2.6;
 
 /** Пламя токена: разгорается при входе, гаснет за секунду после выхода. */
-function blazeToken(w, token, c, r, hot, dt) {
-  if (hot && w.fire && Math.abs(w.fire.r - r) > 1) quench(w);
-  if (hot && w.fire == null) w.fire = torch(r);
+function blazeToken(w, token, c, hot, dt) {
+  const edge = fireRing(token) / 2, rx = token.w * edge, ry = token.h * edge;
+  if (hot && w.fire && Math.max(Math.abs(w.fire.rx - rx), Math.abs(w.fire.ry - ry)) > 1) quench(w);
+  if (hot && w.fire == null) w.fire = torch(rx, ry);
   const f = w.fire;
   if (!f) return;
   f.power = Math.max(0, Math.min(1, f.power + (hot ? 2.5 : -1.2) * dt));
@@ -1127,7 +1139,7 @@ function wade(dt, grid, view) {
       w.y = c.y;
       continue;
     }
-    blazeToken(w, token, c, r * fireRing(token), here === "lava" || here === "fire", dt);
+    blazeToken(w, token, c, here === "lava" || here === "fire", dt);
     // У токена те же `mesh` и `visible`, что у кроны: частицы гаснут вместе с ним.
     const src = { tile: token, torch: !!w.fire, ring: fireRing(token) };
     const moved = Math.hypot(c.x - w.x, c.y - w.y);

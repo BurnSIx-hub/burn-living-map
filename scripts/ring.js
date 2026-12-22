@@ -15,7 +15,7 @@
 // по краю циферблата: от шва у 12 по часовой стрелке до него же; у 6 — рассвет или закат.
 // Формат табло — настройка `timeFormat` этого компьютера: 0 — 24 ч, 1 — 12 ч.
 
-import { opt } from "./settings.js";
+import { opt, saved, weatherPower } from "./settings.js";
 
 const MODULE_ID = "burn-living-map";
 const ROOT_ID = "blm-ring";
@@ -80,20 +80,27 @@ function hand(a) {
 
 const flag = (k) => canvas.scene?.getFlag(MODULE_ID, k);
 
-/** Час сцены 0–24. Без флага — по темноте: тёмная сцена — полночь, светлая — полдень. */
+/**
+ * Час сцены 0–24. Без флага — по темноте: тёмная сцена — полночь, светлая — полдень.
+ * Так же и когда темноту после кольца поменяли в другом месте: записанный час ей не отвечает.
+ */
 function sceneHour() {
-  const h = Number(flag("hour"));
-  if (Number.isFinite(h)) return ((h % 24) + 24) % 24;
-  return (canvas.scene?.environment?.darknessLevel ?? 0) >= 0.5 ? 0 : 12;
+  const dark = canvas.scene?.environment?.darknessLevel ?? 0;
+  const h = Number(flag("hour") ?? NaN);
+  if (Number.isFinite(h) && Math.abs(darknessAt(((h % 24) + 24) % 24) - dark) < 0.05) return ((h % 24) + 24) % 24;
+  return dark >= 0.5 ? 0 : 12;
 }
+
+/** Ветер в кронах, при котором шкала кольца полная. */
+const WIND_FULL = 2.5;
 
 /** Сила погоды сектора в процентах, как она стоит на сцене сейчас. */
 function sceneValue(id) {
   const s = SECT.find((q) => q.id === id);
   if (id === "time") return sceneHour();
   if (id === "clouds") return Math.round(Number(flag("clouds") ?? 0) * 100);
-  if (id === "wind") return Math.round(opt("treeWind") / 2.5 * 100);
-  if (s?.weather?.includes(canvas.scene?.weather)) return Math.round(Number(flag("weatherPower") ?? 1) * 100);
+  if (id === "wind") return Math.round(saved("treeWind") / WIND_FULL * 100);
+  if (s?.weather?.includes(canvas.scene?.weather)) return Math.round(weatherPower() * 100);
   return 0;
 }
 
@@ -102,13 +109,19 @@ async function commit(id, value, scene = canvas.scene) {
   if (!scene || !game.user.isGM) return;
   const s = SECT.find((q) => q.id === id);
   if (id === "time") {
+    // Темнота под замком не сдвинется: час без неё — неправда.
+    if (scene.environment?.darknessLock) {
+      ui.notifications.warn(loc("DarkLocked"));
+      return void ring?.refresh();
+    }
     return scene.update({ [`flags.${MODULE_ID}.hour`]: value, "environment.darknessLevel": darknessAt(value) });
   }
   if (id === "clear") {
     return scene.update({ weather: "", [`flags.${MODULE_ID}.clouds`]: 0 });
   }
   if (id === "clouds") return scene.update({ [`flags.${MODULE_ID}.clouds`]: value / 100 });
-  if (id === "wind") return game.settings.set(MODULE_ID, "treeWind", Math.round(value / 100 * 2.5 * 10) / 10);
+  // Три знака, а не шаг ползунка: иначе 5 % превращались в 4, а 50 — в 52.
+  if (id === "wind") return game.settings.set(MODULE_ID, "treeWind", Math.round(value / 100 * WIND_FULL * 1000) / 1000);
   if (!s?.weather) return;
   if (value <= 0) {
     // Ноль у той погоды, что идёт, — снять её; у другой — ничего не менять.
@@ -119,15 +132,20 @@ async function commit(id, value, scene = canvas.scene) {
   return scene.update({ weather, [`flags.${MODULE_ID}.weatherPower`]: value / 100 });
 }
 
+/** Записи по очереди: вторая сверяется со сценой, где первая уже легла. */
+let writing = Promise.resolve();
+function write(...args) {
+  writing = writing.then(() => commit(...args)).catch((err) => console.warn(`${MODULE_ID} | could not save the ring value`, err));
+}
+
 /**
  * Погасить погоду ядра до силы p (0–1). Без p — сила из флага сцены.
  * Шейдер погоды каждый кадр берёт `alpha` из `worldAlpha` своей сетки, поэтому гасим
  * контейнер эффектов слоя погоды — это доходит и до шейдеров, и до частиц.
  */
-function applyPower(p) {
-  const v = Math.max(0, Math.min(1, p ?? Number(flag("weatherPower") ?? 1)));
+function applyPower(p = weatherPower()) {
   const box = canvas.weather?.weatherEffects;
-  if (box && !box.destroyed) box.alpha = v;
+  if (box && !box.destroyed) box.alpha = Math.max(0, Math.min(1, p));
 }
 
 /* ------------------------------ Кольцо ------------------------------ */
@@ -248,11 +266,25 @@ class Ring {
 
   select(id) {
     if (id === this.mode && id !== "clear") return;
+    // «Ясно» снимает погоду и облака: недописанное колесом о них уже ни к чему.
+    if (id === "clear" && !["time", "wind"].includes(this.mode)) this.#forget();
     this.flush();
     this.mode = id;
     this.value = sceneValue(id);
-    if (id === "clear") commit("clear", 0, this.scene);
+    if (id === "clear") write("clear", 0, this.scene);
     this.draw();
+  }
+
+  /** Показать то, что на сцене сейчас, — если Мастер сам ничего не крутит. */
+  refresh() {
+    if (this.drag !== null || this.wheelTimer) return;
+    this.value = sceneValue(this.mode);
+    this.draw();
+  }
+
+  #forget() {
+    clearTimeout(this.wheelTimer);
+    this.wheelTimer = null;
   }
 
   /** Значение под курсором по углу от середины кольца. */
@@ -297,7 +329,7 @@ class Ring {
     if (this.drag !== e.pointerId) return;
     this.drag = null;
     this.draw();
-    commit(this.mode, this.value, this.scene);
+    write(this.mode, this.value, this.scene);
   }
 
   #onWheel(e) {
@@ -314,19 +346,20 @@ class Ring {
     this.draw();
     // Колесо крутят сериями — пишем в сцену, когда серия кончилась.
     clearTimeout(this.wheelTimer);
-    this.wheelTimer = setTimeout(() => { this.wheelTimer = null; commit(this.mode, this.value, this.scene); }, 400);
+    this.wheelTimer = setTimeout(() => { this.wheelTimer = null; write(this.mode, this.value, this.scene); }, 400);
   }
 
   /** Дописать в сцену недописанное колесом. */
   flush() {
     if (!this.wheelTimer) return;
-    clearTimeout(this.wheelTimer);
-    this.wheelTimer = null;
-    commit(this.mode, this.value, this.scene);
+    this.#forget();
+    write(this.mode, this.value, this.scene);
   }
 
   close() {
     this.flush();
+    // Закрыли, не отпустив стрелку, — примеренная сила погоды уходит вместе с кольцом.
+    if (this.drag !== null) applyPower();
     this.root.remove();
   }
 }
@@ -384,10 +417,15 @@ export function registerRing() {
   });
   // Сила погоды: эффекты ядра строятся сразу после этого хука — гасим их следом.
   Hooks.on("initializeWeatherEffects", () => queueMicrotask(() => applyPower()));
+  // Новая погода — новая сила: прежнюю кольцо ставило другой.
+  Hooks.on("preUpdateScene", (scene, changes) => {
+    if (!changes.weather || changes.weather === scene.weather || foundry.utils.hasProperty(changes, `flags.${MODULE_ID}.weatherPower`)) return;
+    if (scene.getFlag(MODULE_ID, "weatherPower") !== undefined) foundry.utils.setProperty(changes, `flags.${MODULE_ID}.weatherPower`, 1);
+  });
   Hooks.on("updateScene", (scene, changes) => {
     if (scene !== canvas.scene) return;
     if (foundry.utils.hasProperty(changes, `flags.${MODULE_ID}.weatherPower`)) applyPower();
     // Сцену поменял кто-то другой (или окно сцены) — кольцо показывает новое.
-    if (ring && ring.drag === null && !ring.wheelTimer) { ring.value = sceneValue(ring.mode); ring.draw(); }
+    ring?.refresh();
   });
 }

@@ -12,11 +12,10 @@
 // по стыкам и гул — синтез Web Audio в контексте окружения Foundry (ползунок
 // «Окружение»); громкость — по ближайшему слушателю, как у звуков сцены.
 //
-// Документы не меняются: двигает каждый у себя по общим часам (`Date.now`), так
-// что у всех кран и вагонетки в одном месте. Foundry сам ставит мешу позицию и
-// поворот при правке тайла — замечаем это по расхождению и берём за основу.
+// Документы не меняются: двигает каждый у себя по часам сервера, так что у всех кран и
+// вагонетки в одном месте. Меш двигает `shift` (tiles.js).
 
-import { watchTiles } from "./tiles.js";
+import { seenAlpha, shift, standing, unshift, watchTiles } from "./tiles.js";
 import { bakeTexture, placeBaked } from "./hover.js";
 import { opt } from "./settings.js";
 
@@ -95,7 +94,9 @@ function pointAt(m, s, turn) {
   const g = segs[i];
   const u = s - g.at;
   let ang = g.ang;
-  // Поворот в полклетки до и после излома.
+  // Поворот в полклетки до и после излома; на коротком отрезке — до его середины: иначе
+  // соседние изломы спорили за одно место, и вагонетка дёргалась.
+  turn = Math.min(turn, g.len / 2);
   if (i + 1 < segs.length && g.len - u < turn) ang = mix(g.ang, segs[i + 1].ang, 0.5 * (1 - (g.len - u) / turn));
   else if (i > 0 && u < turn) ang = mix(segs[i - 1].ang, g.ang, 0.5 + 0.5 * (u / turn));
   return { x: g.x0 + g.dx * u, y: g.y0 + g.dy * u, ang };
@@ -215,12 +216,13 @@ function voiceOf(tr) {
 function silence(tr) {
   const v = tr.voice;
   if (!v) return;
-  for (const n of [v.roll, v.body, v.ore]) {
-    try { n.src.stop(); } catch { /* уже стоит */ }
-    n.src.disconnect();
-  }
-  v.bus.disconnect();
   tr.voice = null;
+  // Сперва тише, потом стоп: обрыв на полной громкости щёлкает.
+  const now = v.ctx.currentTime;
+  v.bus.gain.cancelScheduledValues(now);
+  v.bus.gain.setTargetAtTime(0, now, 0.04);
+  for (const n of [v.roll, v.body, v.ore]) n.src.stop(now + 0.3);
+  v.roll.src.onended = () => v.bus.disconnect();
 }
 
 /** Удар колеса о стык: короткое «тук» до 900 Гц, без звона. */
@@ -316,11 +318,8 @@ function drop(id) {
   const m = movers.get(id);
   if (!m) return;
   const mesh = m.tile.mesh;
-  if (mesh && !mesh.destroyed && m.base && m.set) {
-    if (mesh.position.x === m.set.x && mesh.position.y === m.set.y) mesh.position.set(m.base.x, m.base.y);
-    if (mesh.rotation === m.set.r) mesh.rotation = m.base.r;
-    if (mesh.alpha === m.set.a) mesh.alpha = m.base.a;
-  }
+  unshift(mesh, "motion");
+  if (mesh && !mesh.destroyed && m.alpha !== undefined && mesh.alpha === m.alpha) mesh.alpha = m.solid;
   if (m.shadow && !m.shadow.destroyed) m.shadow.destroy();
   m.baked?.rt.destroy(true);
   // Вагонетка уходит из сцепки; последняя — сцепка молчит.
@@ -354,7 +353,7 @@ export function addMotion(tile) {
   const rail = slew ? null : railOf(tile.document);
   // Настройку спрашиваем последней: у ядра это дорого, а движется единицы тайлов.
   if ((!slew && !rail) || !opt("enabled")) return;
-  const m = { tile, slew, rail, phase: hash(tile.id), base: null, set: null, sortedFor: null };
+  const m = { tile, slew, rail, phase: hash(tile.id), sortedFor: null };
   if (rail) {
     let tr = trains.get(rail.key);
     if (!tr) {
@@ -382,21 +381,11 @@ export function addMotion(tile) {
 export const dropMotion = (id) => drop(id);
 export const motionKeys = () => movers.keys();
 
-/** Основа меша: Foundry переставил его (правка тайла) — это новое исходное место. */
-function baseOf(m) {
-  const mesh = m.tile.mesh;
-  const s = m.set;
-  if (!s || mesh.position.x !== s.x || mesh.position.y !== s.y) m.base = { ...(m.base ?? {}), x: mesh.position.x, y: mesh.position.y, moved: true };
-  if (!s || mesh.rotation !== s.r) m.base = { ...m.base, r: mesh.rotation };
-  if (!s || mesh.alpha !== s.a) m.base = { ...m.base, a: mesh.alpha };
-  return m.base;
-}
-
-// Общие часы у всех игроков — Date.now, а не шаг кадра: лаг и свёрнутая вкладка
-// не сбивают синхронность. Замедленный тикер (ticker.speed ≠ 1) копит отставание.
+// Общие часы у всех игроков — время сервера, а не шаг кадра и не часы компьютера: те у
+// каждого свои. Замедленный тикер (ticker.speed ≠ 1) копит отставание.
 let wallLast = null, lag = 0;
 function sharedTime() {
-  const now = Date.now() / 1000;
+  const now = game.time.serverTime / 1000;
   const speed = canvas.app.ticker.speed ?? 1;
   if (wallLast !== null && speed !== 1) lag += (now - wallLast) * (1 - speed);
   wallLast = now;
@@ -419,7 +408,7 @@ function tick() {
 }
 
 function drawSlew(m, mesh, t) {
-  const b = baseOf(m);
+  const b = standing(mesh);
   const { ax, ay, arc } = m.slew;
   // Стоит — поворачивается — стоит — возвращается; у каждого крана свой час.
   const cycle = 2 * (SLEW_HOLD + SLEW_MOVE);
@@ -431,17 +420,12 @@ function drawSlew(m, mesh, t) {
   else k = 1 - smooth((u - 2 * SLEW_HOLD - SLEW_MOVE) / SLEW_MOVE);
   const ang = arc * k;
   const tex = mesh.texture;
-  const W = (tex.orig?.width ?? tex.width) * Math.abs(mesh.scale.x), H = (tex.orig?.height ?? tex.height) * Math.abs(mesh.scale.y);
   // От оси к точке якоря меша, в осях картинки; у отражённого меша ось — на отражённой картинке.
-  const vx = (mesh.anchor.x - ax) * W * (Math.sign(mesh.scale.x) || 1), vy = (mesh.anchor.y - ay) * H * (Math.sign(mesh.scale.y) || 1);
+  const vx = (mesh.anchor.x - ax) * (tex.orig?.width ?? tex.width) * b.sx, vy = (mesh.anchor.y - ay) * (tex.orig?.height ?? tex.height) * b.sy;
   const rot = (r, x, y) => [x * Math.cos(r) - y * Math.sin(r), x * Math.sin(r) + y * Math.cos(r)];
   const [bx, by] = rot(b.r, vx, vy);
-  const px = b.x - bx, py = b.y - by;
   const [nx, ny] = rot(b.r + ang, vx, vy);
-  const x = px + nx, y = py + ny, r = b.r + ang;
-  mesh.position.set(x, y);
-  mesh.rotation = r;
-  m.set = { x, y, r, a: mesh.alpha };
+  shift(mesh, "motion", { x: nx - bx, y: ny - by, turn: ang });
 
   // Тень: стрела высоко — падает дальше, чем у вещей на земле.
   const sh = m.shadow;
@@ -454,15 +438,15 @@ function drawSlew(m, mesh, t) {
   }
   placeBaked(sh, m.baked, mesh.anchor.x, mesh.anchor.y);
   const sun = (SUN * Math.PI) / 180, reach = grid * 0.45;
-  sh.position.set(x + Math.cos(sun) * reach, y + Math.sin(sun) * reach);
-  sh.rotation = r;
+  sh.position.set(mesh.x + Math.cos(sun) * reach, mesh.y + Math.sin(sun) * reach);
+  sh.rotation = mesh.rotation;
   sh.scale.set(mesh.scale.x / m.baked.scale, mesh.scale.y / m.baked.scale);
   sh.elevation = mesh.elevation;
   sh.sortLayer = mesh.sortLayer;
   sh.sort = (mesh.sort ?? 0) - 0.5;
   if (m.sortedFor !== mesh) { canvas.primary.sortDirty = true; m.sortedFor = mesh; }
   sh.visible = mesh.visible && m.tile.visible !== false;
-  sh.alpha = 0.42 * (mesh.alpha ?? 1);
+  sh.alpha = 0.42 * seenAlpha(mesh);
 }
 
 function drawTrain(tr, t) {
@@ -472,31 +456,31 @@ function drawTrain(tr, t) {
   for (const m of tr.cars) {
     const mesh = m.tile.mesh;
     if (!mesh || mesh.destroyed || !mesh.texture?.valid) continue;
-    const b = baseOf(m);
-    if (b.moved || m.home === undefined) {
+    const b = standing(mesh);
+    if (m.at?.x !== b.x || m.at.y !== b.y) {
       // Где вагонетка стоит на карте: длина вдоль пути и направление там.
-      m.home = project(tr.measure, b.x, b.y);
-      const p = pointAt(tr.measure, m.home, grid * 0.5);
+      m.at = { x: b.x, y: b.y };
+      const p = pointAt(tr.measure, project(tr.measure, b.x, b.y), grid * 0.5);
       m.homeAng = p.ang;
       m.off = [b.x - p.x, b.y - p.y];
-      b.moved = false;
     }
+    // Прозрачность поменял Foundry (правка тайла) — это новая исходная.
+    if (mesh.alpha !== m.alpha) m.solid = mesh.alpha;
     const lag = m.rail.lag;
     const s = pose.s - lag;
     const p = pointAt(tr.measure, s, grid * 0.5);
-    const turn = p.ang - m.homeAng;
-    const x = p.x + m.off[0], y = p.y + m.off[1], r = b.r + turn;
+    const x = p.x + m.off[0], y = p.y + m.off[1];
     // Выходит из темноты рудника и уходит в неё.
     let a = smooth(clamp01(s / (RAIL_FADE * grid)));
     if (m.rail.cargo) a *= pose.cargo;
-    a *= b.a ?? 1;
-    mesh.position.set(x, y);
-    mesh.rotation = r;
-    mesh.alpha = a;
-    m.set = { x, y, r, a };
+    a *= m.solid ?? 1;
+    shift(mesh, "motion", { x: x - b.x, y: y - b.y, turn: p.ang - m.homeAng });
+    mesh.alpha = m.alpha = a;
     if (!lag) head = { x, y, seen: mesh.visible };
   }
   if (head) sound(tr, pose, head, t);
+  // Головного вагона нет (удалили, картинка не грузится) — гудеть некому.
+  else silence(tr);
 }
 
 /** Для проверки: сцепки — сколько вагонеток, насколько слышно, звучит ли голос. */
