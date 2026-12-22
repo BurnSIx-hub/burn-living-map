@@ -180,7 +180,7 @@ Scene window, "Ambience" tab: strength (0 is off) and density. Soft cloud shadow
 
 ## Place sounds
 
-**Scene sound** — scene window, "Miscellaneous" tab, next to the playlist: "Place sound". Seasonal forest, cave, dungeon, town, station, tavern, house. It loops over the whole scene. Kartograf sets it on export.
+**Scene sound** — scene window, "Miscellaneous" tab, next to the playlist: "Place sound". Seasonal forest, desert, cave, dungeon, town, station, tavern, house. It loops over the whole scene. Kartograf sets it on export.
 
 **Sound inside** — any region can get a "Sound inside (Wild Canvas)" behavior (tavern, house…): while a token is in it, that sound plays and the scene sound fades; at the threshold they cross over within half a square. Kartograf outlines the rooms of houses and taverns this way and sets the seasonal forest as the scene sound.
 
@@ -200,6 +200,7 @@ The same list, with the fonts and images, is in [NOTICE.md](NOTICE.md).
 - `forest-autumn.mp3` — "Autumn wind grabbs the trees.wav", straget, [CC0](https://creativecommons.org/publicdomain/zero/1.0/), <https://freesound.org/s/403764/>
 - `forest-winter.mp3` — "Forest snow falling and birds", xkeril, [CC0](https://creativecommons.org/publicdomain/zero/1.0/), <https://freesound.org/s/673266/>
 - `forest-magic.mp3` — "eerie_forest.mp3", gregswinford, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), <https://freesound.org/s/70100/>
+- `desert-wind.mp3` — "Desert binaural Wind.WAV", Benbojangles, [CC0](https://creativecommons.org/publicdomain/zero/1.0/), <https://freesound.org/s/457159/>; 100 seconds of it, low rumble removed, gusts evened out
 - `cave.mp3` — "Ambience_Cave_00.wav", LittleRobotSoundFactory, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), <https://freesound.org/s/270387/>
 - `cave-creepy.mp3` — "Creepy Dungeon Ambience", DrMinky, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), <https://freesound.org/s/166187/>
 - `cave-drips.mp3` — "Water Dripping in Cave.wav", Sclolex, [CC0](https://creativecommons.org/publicdomain/zero/1.0/), <https://freesound.org/s/177958/>

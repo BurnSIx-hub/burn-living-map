@@ -14,6 +14,7 @@ Attribution is required for the CC BY items. Links lead to the original recordin
 | `forest-autumn.mp3` | "Autumn wind grabbs the trees.wav" <https://freesound.org/s/403764/> | straget | CC0 |
 | `forest-winter.mp3` | "Forest snow falling and birds" <https://freesound.org/s/673266/> | xkeril | CC0 |
 | `forest-magic.mp3` | "eerie_forest.mp3" <https://freesound.org/s/70100/> | gregswinford | CC BY 4.0 |
+| `desert-wind.mp3` | "Desert binaural Wind.WAV" <https://freesound.org/s/457159/> (100 s excerpt, edited) | Benbojangles | CC0 |
 | `cave.mp3` | "Ambience_Cave_00.wav" <https://freesound.org/s/270387/> | LittleRobotSoundFactory | CC BY 4.0 |
 | `cave-creepy.mp3` | "Creepy Dungeon Ambience" <https://freesound.org/s/166187/> | DrMinky | CC BY 4.0 |
 | `cave-drips.mp3` | "Water Dripping in Cave.wav" <https://freesound.org/s/177958/> | Sclolex | CC0 |

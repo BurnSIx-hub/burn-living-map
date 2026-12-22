@@ -35,7 +35,7 @@ const ZONE_LOUD = 0.7;
 // Второй множитель в L — поправка на слух поверх выравнивания.
 const GAIN = {
   "lava-loop.mp3": 1, "forest-summer.mp3": 1.57, "forest-spring.mp3": 7.33, "forest-autumn.mp3": 4.73,
-  "forest-winter.mp3": 3.67, "forest-magic.mp3": 2.43, "cave.mp3": 0.69, "cave-creepy.mp3": 0.84,
+  "forest-winter.mp3": 3.67, "forest-magic.mp3": 2.43, "desert-wind.mp3": 1.05, "cave.mp3": 0.69, "cave-creepy.mp3": 0.84,
   "cave-drips.mp3": 2.43, "dungeon-air.mp3": 0.41, "dungeon-dark.mp3": 0.52, "town-street.mp3": 1.11,
   "town-village.mp3": 2.48, "town-bells.mp3": 3.2, "tavern.mp3": 0.51, "house-fireplace.mp3": 1.32,
   "water-stream.mp3": 7.94, "water-brook.mp3": 7.94, "swamp-night.mp3": 3.85, "swamp-lilypads.mp3": 4.12,
@@ -52,6 +52,7 @@ const PLACES = {
   "forest-autumn": [[L("forest-autumn.mp3")]],
   "forest-winter": [[L("forest-winter.mp3")]],
   "forest-magic":  [[L("forest-magic.mp3")]],
+  "desert-1":      [[L("desert-wind.mp3")]],
   "cave-1":        [[L("cave.mp3")]],
   "cave-2":        [[L("cave-creepy.mp3")]],
   "cave-3":        [[L("cave-drips.mp3")]],
@@ -403,6 +404,7 @@ Hooks.on("renderSceneConfig", (app, element) => {
     <div class="form-fields"><select name="flags.${MODULE_ID}.ambience">
       ${opt("", loc("None"))}
       ${group(loc("Place.Forest"), by("forest-"))}
+      ${opt("desert-1", loc("Place.desert-1"))}
       ${group(loc("Place.Cave"), by("cave-"))}
       ${group(loc("Place.Dungeon"), by("dungeon-"))}
       ${group(loc("Place.Town"), by("town-"))}

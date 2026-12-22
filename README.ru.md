@@ -174,7 +174,7 @@
 
 ## Звуки мест
 
-**Звук сцены** — окно сцены, вкладка «Разное», рядом с плейлистом: «Звук места». Лес по сезону, пещера, подземелье, квартал, станция, таверна, дом. Играет по кругу на всей сцене. Картограф ставит его сам при выгрузке.
+**Звук сцены** — окно сцены, вкладка «Разное», рядом с плейлистом: «Звук места». Лес по сезону, пустыня, пещера, подземелье, квартал, станция, таверна, дом. Играет по кругу на всей сцене. Картограф ставит его сам при выгрузке.
 
 **Звук внутри** — любой области можно добавить поведение «Звук внутри (Wild Canvas)» (таверна, дом…): пока токен в ней, играет этот звук, а звук сцены стихает; на пороге они сменяются за полклетки. Картограф так обводит комнаты дома и таверны, а звуком сцены ставит лес по времени года.
 
@@ -194,6 +194,7 @@
 - `forest-autumn.mp3` — «Autumn wind grabbs the trees.wav», straget, [CC0](https://creativecommons.org/publicdomain/zero/1.0/), <https://freesound.org/s/403764/>
 - `forest-winter.mp3` — «Forest snow falling and birds», xkeril, [CC0](https://creativecommons.org/publicdomain/zero/1.0/), <https://freesound.org/s/673266/>
 - `forest-magic.mp3` — «eerie_forest.mp3», gregswinford, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), <https://freesound.org/s/70100/>
+- `desert-wind.mp3` — «Desert binaural Wind.WAV», Benbojangles, [CC0](https://creativecommons.org/publicdomain/zero/1.0/), <https://freesound.org/s/457159/>; взяты 100 секунд, убран низкий гул, сглажены порывы
 - `cave.mp3` — «Ambience_Cave_00.wav», LittleRobotSoundFactory, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), <https://freesound.org/s/270387/>
 - `cave-creepy.mp3` — «Creepy Dungeon Ambience», DrMinky, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), <https://freesound.org/s/166187/>
 - `cave-drips.mp3` — «Water Dripping in Cave.wav», Sclolex, [CC0](https://creativecommons.org/publicdomain/zero/1.0/), <https://freesound.org/s/177958/>
