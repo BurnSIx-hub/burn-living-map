@@ -1,4 +1,5 @@
-import { VERT, FRAG, EFFECTS, SPEED } from "./shaders.js";
+import { VERT300, FRAG, EFFECTS, SPEED } from "./shaders.js";
+import { built, forgetBuilt } from "./compile.js";
 import { registerWind, rebuildWind } from "./wind.js";
 import { registerParticles, rebuildParticles, forgetParticles } from "./particles.js";
 import { registerAmbience, rebuildAmbience, soundField, sounding } from "./ambience.js";
@@ -169,6 +170,7 @@ function redraw() {
 // Видеодрайвер сбросился: PIXI сам загружает заново картинки из файлов, а нарисованное в
 // памяти видеокарты (маски, запечённые тени, листья) остаётся пустым.
 Hooks.once("canvasReady", () => canvas.app.view.addEventListener("webglcontextrestored", () => setTimeout(() => {
+  forgetBuilt();
   forgetDrifts();
   forgetParticles();
   clearPits();
@@ -423,7 +425,7 @@ function makeZone(spec, cuts, index) {
     .addIndex(new Uint16Array([0, 1, 2, 0, 2, 3]));
   const level = levelOf(region);
   const cut = drawCut(cuts.filter((c) => (!level || c.includedInLevel(level.id)) && c.bounds.intersects(b)), b);
-  const shader = PIXI.Shader.from(VERT, FRAG[effect], {
+  const shader = PIXI.Shader.from(VERT300, FRAG[effect], {
     ...looksOf(spec),
     uCamp: 0,
     // Явно: программа у обоих проходов одна, и без них после первой ночи меш рисовался
@@ -455,13 +457,15 @@ function makeZone(spec, cuts, index) {
   mesh.sort = Math.max(0, ORDER.indexOf(effect)) + index / 1e6;
   mesh.eventMode = "none";
   mesh.blmLevel = level;
+  // Шейдер собирается в фоне, до готовности область не рисуется (см. tick).
+  mesh.visible = built(VERT300, FRAG[effect]);
   canvas.primary.addChild(mesh);
   // Светящееся (лава, огонь, разлом, неон) — ещё раз, вторым проходом того же шейдера,
   // поверх освещения сцены: ночью оно не темнеет вместе с картой (см. uPass в shaders.js).
   // Как свет светлячков, в группе окружения; днём (темнота 0) не рисуется.
   let glow = null;
   if (GLOWING.has(effect) && canvas.environment) {
-    glow = new PIXI.Mesh(geometry, PIXI.Shader.from(VERT, FRAG[effect], { ...shader.uniforms, uPass: 1, uNight: 0 }));
+    glow = new PIXI.Mesh(geometry, PIXI.Shader.from(VERT300, FRAG[effect], { ...shader.uniforms, uPass: 1, uNight: 0 }));
     glow.name = `${MODULE_ID}.${spec.id}.glow`;
     glow.eventMode = "none";
     glow.visible = false;
@@ -633,13 +637,15 @@ function tick() {
     mesh.shader.uniforms.uTime = zone.clock;
     if (zone.effect === RIFT) mesh.shader.uniforms.uOpen = openness(region);
     // На многоэтажной сцене — только на видимых этажах.
-    const shown = mesh.visible = mesh.blmLevel?.isVisible ?? true;
+    const shown = mesh.blmLevel?.isVisible ?? true;
+    const ready = built(VERT300, FRAG[zone.effect]);
+    mesh.visible = shown && ready;
     if (glow && !glow.destroyed) {
       const u = glow.shader.uniforms;
       u.uTime = zone.clock;
       u.uNight = night;
       if (zone.effect === RIFT) u.uOpen = mesh.shader.uniforms.uOpen;
-      glow.visible = shown && night > 0.02;
+      glow.visible = shown && ready && night > 0.02;
       if (glow.visible) {
         u.uScreen[0] = width;
         u.uScreen[1] = height;

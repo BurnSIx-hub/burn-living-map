@@ -10,7 +10,8 @@
 // или `game.modules.get("burn-living-map").api.clearBurrows()`.
 
 import { surfaceAt } from "./particles.js";
-import { VERT } from "./shaders.js";
+import { VERT300 } from "./shaders.js";
+import { built } from "./compile.js";
 import { opt } from "./settings.js";
 
 const MODULE_ID = "burn-living-map";
@@ -28,6 +29,8 @@ const KEEP = 80;
 const layers = new Map();
 /** Готовые картинки нор, чтобы новая нора не перерисовывала старые: ключ → спрайт. */
 const sprites = new Map();
+/** Ждём сборку шейдера: таймер следующей попытки. */
+let waiting = null;
 /** Записи нор по очереди: две подряд читали бы один и тот же список, и одна терялась. */
 let queue = Promise.resolve();
 /** Последнее действие движения каждого токена на всех сценах (по uuid): от него понятно, где он нырнул. */
@@ -186,13 +189,10 @@ function groundColor(x, y, levelId) {
 // разностям высоты, тень — пробежкой к свету; глубина гасит свет в норе.
 // Грунт — смесь пола и сырой земли с зерном, камешками и корешками; по краю он
 // крошится на пол, за горкой на пол падает мягкая тень.
-const PIT_FRAG = `
-#ifdef GL_FRAGMENT_PRECISION_HIGH
+const PIT_FRAG = `#version 300 es
 precision highp float;
-#else
-precision mediump float;
-#endif
-varying vec2 vPos;
+in vec2 vPos;
+out vec4 fragColor;
 uniform vec2 uSize;
 uniform float uExt;
 uniform vec2 uHeap;
@@ -209,6 +209,9 @@ uniform float uShaft;
 uniform vec2 uSlant;
 // Вытянутость норы вдоль хода (1 — круглая) и сколько комьев раскидано вокруг.
 uniform float uStretch, uScatterK;
+// Сколько точек высоты и слоёв шума считать: числа снаружи, чтобы сборщик шейдеров
+// Windows не разворачивал циклы — развёрнутые он собирал секундами, и игра висла.
+uniform float uTaps, uOctaves;
 
 const vec3 L = vec3(-0.56, -0.62, 0.55);
 #define RELIEF uRelief
@@ -225,7 +228,10 @@ float noise(vec2 p) {
 }
 float fbm(vec2 p) {
   float s = 0.0, a = 0.5;
-  for (int i = 0; i < 5; i++) { s += a * noise(p); p = p * 2.03 + 17.1; a *= 0.5; }
+  for (int i = 0; i < 5; i++) {
+    if (float(i) >= uOctaves) break;
+    s += a * noise(p); p = p * 2.03 + 17.1; a *= 0.5;
+  }
   return s;
 }
 // Комья: в каждой клетке сетки свой бугорок, круглый, разной высоты.
@@ -310,27 +316,35 @@ float height(vec2 p, out float soil, out float gap) {
   return h;
 }
 
-float heightOnly(vec2 p) { float s, g; return height(p, s, g); }
-
 void main() {
   vec2 p = (vPos / uSize * 2.0 - 1.0) * uExt;
-  float soil, gap;
-  float h = height(p, soil, gap);
-  float e = 0.012;
-  float hx = heightOnly(p + vec2(e, 0.0)) - heightOnly(p - vec2(e, 0.0));
-  float hy = heightOnly(p + vec2(0.0, e)) - heightOnly(p - vec2(0.0, e));
-  vec3 n = normalize(vec3(-hx / (2.0 * e) * RELIEF, -hy / (2.0 * e) * RELIEF, 1.0));
   vec3 l = normalize(L);
-  float diff = max(dot(n, l), 0.0);
-
-  // Тень: идём к свету и смотрим, не заслоняет ли рельеф.
   float slope = l.z / length(l.xy);
-  float occl = 0.0;
-  for (int i = 1; i <= 18; i++) {
-    float t = float(i) * 0.055;
-    float hh = heightOnly(p + normalize(l.xy) * t);
-    occl = max(occl, ((hh - h) * RELIEF - t * slope) / (t * 0.6 + 0.05));
+  float e = 0.012;
+  // Высота нужна в 23 точках: здесь, у четырёх соседей (наклон) и в 18 шагах к свету
+  // (не заслоняет ли рельеф — тень). Вызов height один на все: каждый лишний
+  // вставляется в шейдер целиком, и сборка растёт на секунды.
+  float soil = 0.0, gap = 0.0, h = 0.0, hx = 0.0, hy = 0.0, occl = 0.0;
+  for (int i = 0; i < 23; i++) {
+    if (float(i) >= uTaps) break;
+    float t = float(i - 4) * 0.055;
+    vec2 o = normalize(l.xy) * t;
+    if (i == 0) o = vec2(0.0);
+    else if (i == 1) o = vec2(e, 0.0);
+    else if (i == 2) o = vec2(-e, 0.0);
+    else if (i == 3) o = vec2(0.0, e);
+    else if (i == 4) o = vec2(0.0, -e);
+    float s, g;
+    float hh = height(p + o, s, g);
+    if (i == 0) { h = hh; soil = s; gap = g; }
+    else if (i == 1) hx += hh;
+    else if (i == 2) hx -= hh;
+    else if (i == 3) hy += hh;
+    else if (i == 4) hy -= hh;
+    else occl = max(occl, ((hh - h) * RELIEF - t * slope) / (t * 0.6 + 0.05));
   }
+  vec3 n = normalize(vec3(-hx / (2.0 * e) * RELIEF, -hy / (2.0 * e) * RELIEF, 1.0));
+  float diff = max(dot(n, l), 0.0);
   float lit = 1.0 - smoothstep(0.0, 0.35, occl);
 
   // Цвет грунта: сырая земля с оттенком пола, пятнами, зерном и камешками.
@@ -367,7 +381,7 @@ void main() {
   float rimLine = smoothstep(0.02, 0.4, soil) * (1.0 - smoothstep(0.6, 0.99, soil)) * uOutline;
   col = mix(col, uSoil * 0.12, min(1.0, rimLine * 1.6));
   float a = soil + (1.0 - soil) * floorShadow;
-  gl_FragColor = vec4(col * soil, a);
+  fragColor = vec4(col * soil, a);
 }`;
 
 
@@ -417,9 +431,11 @@ function pitSprite(b, grid) {
   const side = Math.min(MAX_SIDE, Math.ceil(2 * EXT * r * RES));
   const verts = new Float32Array([0, 0, side, 0, side, side, 0, side]);
   const quad = new PIXI.Geometry().addAttribute("aVertexPosition", verts, 2).addIndex(new Uint16Array([0, 1, 2, 0, 2, 3]));
-  const mesh = new PIXI.Mesh(quad, PIXI.Shader.from(VERT, PIT_FRAG, {
+  const mesh = new PIXI.Mesh(quad, PIXI.Shader.from(VERT300, PIT_FRAG, {
     uSize: new Float32Array([side, side]),
     uExt: EXT,
+    uTaps: 23,
+    uOctaves: 5,
     uHeap: new Float32Array([Math.cos(a) * reach, Math.sin(a) * reach]),
     uHeapR: 0.85 + 0.2 * rnd(),
     uSeed: (b.seed % 997) + 0.5,
@@ -475,8 +491,17 @@ export function drawBurrows() {
   if (!canvas.ready || !canvas.primary || !opt("enabled")) return clearPits();
   const list = canvas.scene?.flags?.[MODULE_ID]?.burrows ?? [];
   if (!list.length) return clearPits();
+  // Шейдер ещё собирается в фоне — нарисуем, как будет готов.
+  clearTimeout(waiting);
+  if (!built(VERT300, PIT_FRAG)) {
+    waiting = setTimeout(drawBurrows, 50);
+    return;
+  }
   const keep = new Set();
   const grid = canvas.grid.size;
+  // Сначала цвет пола под всеми новыми норами: чтение картинки ждёт видеокарту,
+  // и вперемежку с рисованием каждая нора ждала бы предыдущую.
+  for (const b of list) if (levelSeen(b.level) && !sprites.has(keyOf(b))) groundColor(b.x, b.y, b.level);
   for (const b of list) {
     if (!levelSeen(b.level)) continue;
     const floor = floorOf(b.level);

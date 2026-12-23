@@ -13,6 +13,7 @@ import {
   VERT, COMMON, POPS, COPY_FRAG, SPARK_VERT, SPARK_FRAG, SLOTS, FPS,
   grey, sparks, pops, rnd, phaseOf, openAir, needAir, lampCheck, hazy, checkShaders
 } from "./campfire.js";
+import { allBuilt } from "./compile.js";
 
 const MODULE_ID = "burn-living-map";
 const FRAMES = 120, COLS = 12, ROWS = 10;
@@ -31,7 +32,7 @@ const TOKENS = 16;
 const FIELD = `
 uniform sampler2D uWide;
 uniform float uSpread;
-float wideAt(vec2 c) { return texture2D(uWide, (c * uGrid - uBounds.xy) / uBounds.zw).r; }
+float wideAt(vec2 c) { return texture(uWide, (c * uGrid - uBounds.xy) / uBounds.zw).r; }
 float fbm2(vec2 p) { float v = 0.0, a = 0.5; for (int i = 0; i < 4; i++) { v += a * n2(p); p = p * 2.03 + vec2(17.1, 9.2); a *= 0.5; } return v; }
 // Пятна: где-то прогорело, где-то разгорается. «Пожар» ближе к единице — проплешин меньше.
 float patches(vec2 c, float t) {
@@ -46,7 +47,7 @@ uniform float uFlame, uSmoke, uMix, uPass, uK, uSpan;
 uniform vec4 uTok[${TOKENS}];
 uniform sampler2D uLines, uBody, uGas, uScene;
 vec2 cell(float k) { float y = floor(k / ${COLS}.0 + 0.001); return vec2(k - y * ${COLS}.0, y); }
-float tap(sampler2D s, vec2 uv, float k, float px) { return texture2D(s, (cell(k) + clamp(uv, 0.5 / px, 1.0 - 0.5 / px)) / vec2(${COLS}.0, ${ROWS}.0)).r; }
+float tap(sampler2D s, vec2 uv, float k, float px) { return texture(s, (cell(k) + clamp(uv, 0.5 / px, 1.0 - 0.5 / px)) / vec2(${COLS}.0, ${ROWS}.0)).r; }
 // Один шестиугольник: кадр вокруг вершины решётки, под своим углом и со своей фазой.
 vec3 patch1(vec2 q, vec2 i) {
   vec2 d = q - (i.x * vec2(1.0, 0.0) + i.y * vec2(0.5, 0.8660254));
@@ -119,11 +120,11 @@ void main() {
   o *= 1.0 - 0.80 * clear;
   add *= 1.0 - 0.70 * clear;
   // Ночью огонь освещает землю вокруг и фишки в нём.
-  if (uPass > 0.5) add += texture2D(uScene, vUv).rgb * vec3(1.0, 0.60, 0.30) * smoothstep(0.0, 0.8, M) * fl * fa * mix(mix(0.85, 0.35, smoothstep(0.5, 0.95, M)), 1.15, clear) * (1.0 - 0.85 * uLit) * (1.0 - o.a);
+  if (uPass > 0.5) add += texture(uScene, vUv).rgb * vec3(1.0, 0.60, 0.30) * smoothstep(0.0, 0.8, M) * fl * fa * mix(mix(0.85, 0.35, smoothstep(0.5, 0.95, M)), 1.15, clear) * (1.0 - 0.85 * uLit) * (1.0 - o.a);
   vec3 c = o.rgb + add * (1.0 - 0.6 * uLit * mix(1.0 - uNight, 1.0, uPass));
   c = min(c, 0.80) + 0.20 * (1.0 - exp(-max(c - 0.80, 0.0) / 0.28));
   o = vec4(c, o.a) * min(uStrength, 1.0) * whole();
-  gl_FragColor = uPass > 0.5 ? shine(o) : vec4(o.rgb * (1.0 - 0.40 * uLit * (1.0 - uNight)), o.a);
+  fragColor = uPass > 0.5 ? shine(o) : vec4(o.rgb * (1.0 - 0.40 * uLit * (1.0 - uNight)), o.a);
 }`;
 
 const SCORCH = COMMON + FIELD + `
@@ -173,11 +174,11 @@ void main() {
       if (uTok[i].z <= 0.0) break;
       ng *= 1.0 - smoothstep(1.15, 0.95, length((p - uTok[i].xy) / uTok[i].zw));
     }
-    gl_FragColor = vec4(ec * ga + vec3(1.0, 0.28, 0.03) * g * 0.12, ga) * s * k * (ng + (1.0 - ng) * uLit * 0.6 * ga) * open();
+    fragColor = vec4(ec * ga + vec3(1.0, 0.28, 0.03) * g * 0.12, ga) * s * k * (ng + (1.0 - ng) * uLit * 0.6 * ga) * open();
     return;
   }
   c = mix(c, ec, ga) + vec3(1.0, 0.28, 0.03) * g * 0.12 + vec3(0.30, 0.08, 0.01) * smoothstep(0.3, 0.9, m) * P * 0.35 * min(1.0, uFlame);
-  gl_FragColor = vec4(c, 1.0) * s * k * 0.88;
+  fragColor = vec4(c, 1.0) * s * k * 0.88;
 }`;
 
 const HAZE_FRAG = COMMON + FIELD + `
@@ -195,8 +196,8 @@ void main() {
   float z = ((a - b) * 0.8 + (c - e) * 0.5) * m;
   float k = uHaze * mix(1.0, 0.45, smoothstep(0.55, 0.95, M)) * min(1.0, uFlame * 1.5);
   vec2 off = o * 0.135 * k * uR * uGrid * uZoom / uScreen;
-  vec3 col = texture2D(uScene, clamp(vUv + off, vec2(0.001), vec2(0.999))).rgb * (1.0 + 0.13 * z * k);
-  gl_FragColor = vec4(col, 1.0) * open() * whole();
+  vec3 col = texture(uScene, clamp(vUv + off, vec2(0.001), vec2(0.999))).rgb * (1.0 + 0.13 * z * k);
+  fragColor = vec4(col, 1.0) * open() * whole();
 }`;
 
 /* ------------------------------ Кадры ------------------------------ */
@@ -205,7 +206,10 @@ let assets = null, loading = null, failed = false;
 
 async function load() {
   checkShaders([["wildfire", WILD], ["scorch", SCORCH], ["wild haze", HAZE_FRAG], ["sparks", SPARK_FRAG], ["copy", COPY_FRAG]]);
-  const [lines, body, gas] = await Promise.all([grey("wild_lines"), grey("wild_body"), grey("wild_gas")]);
+  const [lines, body, gas] = await Promise.all([
+    grey("wild_lines"), grey("wild_body"), grey("wild_gas"),
+    allBuilt([[VERT, WILD], [VERT, SCORCH], [VERT, HAZE_FRAG], [VERT, COPY_FRAG], [SPARK_VERT, SPARK_FRAG]])
+  ]);
   return { lines, body, gas };
 }
 

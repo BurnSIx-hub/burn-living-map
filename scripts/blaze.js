@@ -9,7 +9,8 @@
 // это не огонь), свет Foundry без документа (у каждого игрока свой, временный)
 // и треск костра рядом (см. ambience.js). Документ тайла не меняется.
 
-import { VERT } from "./shaders.js";
+import { VERT300 } from "./shaders.js";
+import { built } from "./compile.js";
 import { opt } from "./settings.js";
 import { seenAlpha, watchTiles } from "./tiles.js";
 
@@ -21,13 +22,10 @@ const ABOVE_TOKENS = 800;
 const BLAZE_STEPS = [0, 0.35, 0.7, 1];
 const BLAZE_NAMES = ["none", "smoulder", "burn", "blaze"];
 
-const HEAD = `
-#ifdef GL_FRAGMENT_PRECISION_HIGH
+const HEAD = `#version 300 es
 precision highp float;
-#else
-precision mediump float;
-#endif
-varying vec2 vPos;
+in vec2 vPos;
+out vec4 fragColor;
 uniform float uTime, uHeat, uStrength, uFlame, uSmoke, uSeed;
 // По модулю 289, как в shaders.js: искры за минуты горения теряли точность и мигали строем.
 float hash(vec2 p) { p = mod(p, 289.0); p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
@@ -58,7 +56,7 @@ uniform float uAlpha;
 float alphaAt(vec2 local) {
   vec2 uv = (local - uRect.xy) / uRect.zw;
   if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) return 0.0;
-  return texture2D(uTile, uFrame.xy + uv * uFrame.zw).a;
+  return texture(uTile, uFrame.xy + uv * uFrame.zw).a;
 }
 // Что горит: непрозрачное тайла (не полупрозрачная тень под ним), пятнами —
 // где-то прогорело, где-то разгорается; сильнее пожар — пятна шире.
@@ -120,7 +118,7 @@ float flameAt(vec2 p, vec2 c, float size, float seed, float t, vec3 turb, float 
 void main() {
   // Попиксельно: прозрачное и тень — мимо.
   float here = smoothstep(0.55, 0.8, alphaAt(vPos));
-  if (here <= 0.0) { gl_FragColor = vec4(0.0); return; }
+  if (here <= 0.0) { fragColor = vec4(0.0); return; }
   vec2 p = vPos / uCell;
   float t = uTime;
   float f0 = fuel(p, t);
@@ -177,7 +175,7 @@ void main() {
     float spark = smoothstep(0.09, 0.0, length(qq - sp)) * step(0.82, hh) * (1.0 - life) * src;
     o.rgb += vec3(1.0, 0.75, 0.3) * spark * 1.2 * uFlame * uHeat;
   }
-  gl_FragColor = o * here * uAlpha * uStrength;
+  fragColor = o * here * uAlpha * uStrength;
 }`;
 
 /** Дым в мировых пикселях: шлейф от середины тайла по ветру, шире — у большого. */
@@ -205,7 +203,7 @@ void main() {
   vec2 p = vPos / uGrid;
   float sm = clamp(plume(p, uCenter, uTime, uRadius * 0.55) * uSmoke * (0.35 + 0.65 * uHeat), 0.0, 0.85);
   // Тёплый серый: холодный над зелёной кроной давал сиреневый налёт.
-  gl_FragColor = vec4(vec3(0.38, 0.35, 0.32) * sm, sm) * uStrength;
+  fragColor = vec4(vec3(0.38, 0.35, 0.32) * sm, sm) * uStrength;
 }`;
 
 /** @type {Map<string, {tile: Tile, flame: PIXI.Mesh, smoke: PIXI.Mesh, light: object|null, clock: number}>} */
@@ -296,7 +294,7 @@ function makeFire(tile, heat) {
   const base = tex.baseTexture, fr = tex.frame;
   const s = settings();
   const seed = seedOf(tile.id);
-  const flame = new PIXI.Mesh(quad, PIXI.Shader.from(VERT, FLAME, {
+  const flame = new PIXI.Mesh(quad, PIXI.Shader.from(VERT300, FLAME, {
     uTile: tex,
     uFrame: new Float32Array([fr.x / base.width, fr.y / base.height, fr.width / base.width, fr.height / base.height]),
     uRect: new Float32Array([x0, y0, tw, th]),
@@ -315,7 +313,7 @@ function makeFire(tile, heat) {
   const sv = new Float32Array([b.left, b.top, b.right, b.top, b.right, b.bottom, b.left, b.bottom]);
   const sq = new PIXI.Geometry().addAttribute("aVertexPosition", sv, 2).addIndex(new Uint16Array([0, 1, 2, 0, 2, 3]));
   const c = tile.bounds.center;
-  const smoke = new PIXI.Mesh(sq, PIXI.Shader.from(VERT, SMOKE, {
+  const smoke = new PIXI.Mesh(sq, PIXI.Shader.from(VERT300, SMOKE, {
     uTime: 0, uHeat: heat, uSeed: seed, uGrid: grid, uWind: s.wind,
     uCenter: new Float32Array([c.x / grid, c.y / grid]),
     uRadius: Math.min(tile.bounds.width, tile.bounds.height) / grid / 2,
@@ -398,8 +396,9 @@ function follow(fire, s) {
   flame.sortLayer = tm.sortLayer;
   flame.sort = (tm.sort ?? 0) + 0.5;
   const shown = tm.visible && tile.visible !== false;
-  flame.visible = shown;
-  smoke.visible = shown && s.smoke * s.strength > 0.01;
+  // Шейдеры собираются в фоне — рисуем, как будут готовы.
+  flame.visible = shown && built(VERT300, FLAME);
+  smoke.visible = shown && s.smoke * s.strength > 0.01 && built(VERT300, SMOKE);
   const u = flame.shader.uniforms;
   u.uAlpha = seenAlpha(tm);
   // Клетка в пикселях картинки.

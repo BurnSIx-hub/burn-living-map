@@ -15,7 +15,7 @@
 // стеной на карте — дом под крышей, а крыша прячется, когда в доме токен.
 
 import { wind } from "./wind.js";
-import { VERT, TOKEN_FIRE } from "./shaders.js";
+import { VERT300, TOKEN_FIRE } from "./shaders.js";
 import { simTime } from "./clock.js";
 import { effectsOf, hasEffect, watchEffects } from "./fx.js";
 import { opt } from "./settings.js";
@@ -940,7 +940,7 @@ function torch(rx, ry) {
     const geometry = new PIXI.Geometry()
       .addAttribute("aVertexPosition", new Float32Array([-X, -Y, X, -Y, X, Y, -X, Y]), 2)
       .addIndex(new Uint16Array([0, 1, 2, 0, 2, 3]));
-    const shader = PIXI.Shader.from(VERT, TOKEN_FIRE, {
+    const shader = PIXI.Shader.from(VERT300, TOKEN_FIRE, {
       uTime: Math.random() * 100, uHalf: new Float32Array([rx, ry]), uPower: 0, uSeed: Math.random() * 50,
       uStrength: opt("strength")
     });

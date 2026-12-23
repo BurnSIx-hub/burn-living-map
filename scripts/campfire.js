@@ -13,6 +13,7 @@
 // Кадры не загрузились или шейдер не собрался — костёр рисуется по-старому.
 
 import { ownTexture } from "./tiles.js";
+import { allBuilt } from "./compile.js";
 
 const MODULE_ID = "burn-living-map";
 const DIR = `modules/${MODULE_ID}/assets/fire`;
@@ -30,21 +31,19 @@ const REACH = 4.2, HEARTH = 1.6, HAZE = 3;
 
 /* ------------------------------ Шейдеры ------------------------------ */
 
-const PRECISION = `
-#ifdef GL_FRAGMENT_PRECISION_HIGH
+// Формат 300 es — чтобы сборка в фоне пригодилась PixiJS (см. compile.js).
+const HEAD = `#version 300 es
 precision highp float;
-#else
-precision mediump float;
-#endif
+out vec4 fragColor;
 `;
 
-export const VERT = `
-attribute vec2 aVertexPosition;
+export const VERT = `#version 300 es
+in vec2 aVertexPosition;
 uniform mat3 projectionMatrix;
 uniform mat3 translationMatrix;
 uniform vec2 uScreen;
-varying vec2 vPos;
-varying vec2 vUv;
+out vec2 vPos;
+out vec2 vUv;
 void main() {
   vPos = aVertexPosition;
   vec3 s = translationMatrix * vec3(aVertexPosition, 1.0);
@@ -52,9 +51,9 @@ void main() {
   gl_Position = vec4((projectionMatrix * s).xy, 0.0, 1.0);
 }`;
 
-export const COMMON = PRECISION + `
-varying vec2 vPos;
-varying vec2 vUv;
+export const COMMON = HEAD + `
+in vec2 vPos;
+in vec2 vUv;
 uniform float uGrid, uR, uTime, uStrength, uNight, uWind;
 // Светит ли на костёр лампа Foundry: днём она выбеливает пламя, ночью пересвечивает очаг.
 uniform float uLit;
@@ -65,7 +64,7 @@ uniform float uDepthAt;
 // Вырез (мост над огнём): там нет ни пламени, ни очага, ни искр, ни марева.
 uniform sampler2D uCut;
 uniform vec4 uBounds;
-float whole() { return 1.0 - texture2D(uCut, (vPos - uBounds.xy) / uBounds.zw).r; }
+float whole() { return 1.0 - texture(uCut, (vPos - uBounds.xy) / uBounds.zw).r; }
 float h2(vec2 p) { p = mod(p, 289.0); p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 float h3(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
 float n2(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f); return mix(mix(h2(i), h2(i + vec2(1, 0)), u.x), mix(h2(i + vec2(0, 1)), h2(i + vec2(1, 1)), u.x), u.y); }
@@ -81,7 +80,7 @@ float flare(float t) { return smoothstep(0.62, 0.86, n2(vec2(t * 0.9, 3.0))); }
 float flick(float t) { return 0.80 + 0.13 * n2(vec2(t * 2.6, 1.0)) + 0.10 * n2(vec2(t * 7.3, 7.0)) + 0.28 * flare(t); }
 vec2 wind() { float a = radians(uWind); return vec2(cos(a), sin(a)); }
 // Виден ли огонь из-под крыши в этой точке экрана.
-float open() { vec4 d = texture2D(uDepth, vUv); return step(d.g - 0.5 / 255.0, uDepthAt) * step(uDepthAt, 254.5 / 255.0 - d.r); }
+float open() { vec4 d = texture(uDepth, vUv); return step(d.g - 0.5 / 255.0, uDepthAt) * step(uDepthAt, 254.5 / 255.0 - d.r); }
 // Второй проход — поверх света: ночью (и в сумерках) целиком, днём под лампой — само пламя
 // своим цветом: тонкое место под лампой иначе белеет и зеленеет.
 vec4 shine(vec4 o) {
@@ -111,7 +110,7 @@ uniform sampler2D uScene;
 uniform vec4 uK;
 uniform sampler2D uLines, uBody, uGas, uGlow;
 vec2 cell(float k) { float y = floor(k / ${COLS}.0 + 0.001); return vec2(k - y * ${COLS}.0, y); }
-float tap(sampler2D s, vec2 uv, float k, float px) { return texture2D(s, (cell(k) + clamp(uv, 0.5 / px, 1.0 - 0.5 / px)) / vec2(${COLS}.0, ${ROWS}.0)).r; }
+float tap(sampler2D s, vec2 uv, float k, float px) { return texture(s, (cell(k) + clamp(uv, 0.5 / px, 1.0 - 0.5 / px)) / vec2(${COLS}.0, ${ROWS}.0)).r; }
 float inside(vec2 uv) { vec2 k = step(vec2(0.0), uv) * step(uv, vec2(1.0)); return k.x * k.y; }
 vec3 flameTex(vec2 uv, vec2 k) {
   float b = inside(uv);
@@ -126,7 +125,7 @@ float glowTex(vec2 uv, float layer) {
   if (inside(uv) < 0.5) return 0.0;
   vec2 c = clamp(uv, 0.5 / 64.0, 1.0 - 0.5 / 64.0);
   vec2 sz = vec2(${COLS}.0, ${ROWS}.0 * 3.0), o = vec2(0.0, layer * ${ROWS}.0);
-  return mix(texture2D(uGlow, (cell(uK.x) + o + c) / sz).r, texture2D(uGlow, (cell(uK.y) + o + c) / sz).r, uMix);
+  return mix(texture(uGlow, (cell(uK.x) + o + c) / sz).r, texture(uGlow, (cell(uK.y) + o + c) / sz).r, uMix);
 }
 vec4 over(vec4 dst, vec3 c, float a) { return vec4(c * a, a) + dst * (1.0 - a); }
 void main() {
@@ -208,13 +207,13 @@ void main() {
   }
   // Под лампой ореол нужен один раз: ночью светит нижний проход, днём лампа его сама раздувает.
   add *= 1.0 - 0.6 * uLit * mix(1.0 - uNight, 1.0, uPass);
-  if (uPass > 0.5) add += texture2D(uScene, vUv).rgb * vec3(1.0, 0.56, 0.25) * glow * 0.95 * (1.0 - 0.85 * uLit) * (1.0 - o.a);
+  if (uPass > 0.5) add += texture(uScene, vUv).rgb * vec3(1.0, 0.56, 0.25) * glow * 0.95 * (1.0 - 0.85 * uLit) * (1.0 - o.a);
   vec3 c = o.rgb + add;
   // Пересвет уходит в жёлто-белый плавно, без плоских пятен.
   c = min(c, 0.80) + 0.20 * (1.0 - exp(-max(c - 0.80, 0.0) / 0.28));
   o = vec4(c, o.a) * min(uStrength, 1.0) * whole();
   // Нижний проход под дневной лампой приглушён: она разгоняет его до белого.
-  gl_FragColor = uPass > 0.5 ? shine(o) : vec4(o.rgb * (1.0 - 0.40 * uLit * (1.0 - uNight)), o.a);
+  fragColor = uPass > 0.5 ? shine(o) : vec4(o.rgb * (1.0 - 0.40 * uLit * (1.0 - uNight)), o.a);
 }`;
 
 const HEARTH_FRAG = COMMON + POPS + `
@@ -224,7 +223,7 @@ void main() {
   vec2 p = (vPos / uGrid - uCenter) / uR;
   float r = length(p), t = uTime, fa = min(uFlame, 1.0);
   vec2 su = p / ${(HEARTH * 2).toFixed(1)} + 0.5;
-  vec4 day = texture2D(uDay, su);
+  vec4 day = texture(uDay, su);
   if (day.a < 0.004) discard;
   vec3 base = day.rgb / day.a;
   float fl = flick(t), fr = flare(t), warm = 0.0;
@@ -235,8 +234,8 @@ void main() {
     fl += f * exp(-ag * 4.5) * smoothstep(0.0, 0.06, ag) * 0.16;
   }
   vec2 wob = vec2(n2(vec2(t * 2.1, 3.0)) - 0.5, n2(vec2(t * 2.4, 8.0)) - 0.5);
-  vec3 fp = texture2D(uFireL, su + wob * 0.0016).rgb;
-  float em = texture2D(uEmber, su).r;
+  vec3 fp = texture(uFireL, su + wob * 0.0016).rgb;
+  float em = texture(uEmber, su).r;
   vec3 c = base * 0.92 * mix(0.86, 0.50, smoothstep(1.35, 0.7, r));
   vec3 lit = fp * vec3(1.20, 0.60, 0.24) * fl * mix(0.45, 0.85 - 0.50 * uLit, uNight) * (0.85 + 0.3 * n2(p * 2.0 + wob * 2.0)) * fa;
   c += lit;
@@ -256,11 +255,11 @@ void main() {
     // Ночью сами светятся угли, камни — от огня.
     vec4 g = vec4(ec * ea + vec3(1.0, 0.30, 0.04) * em * ho * 0.30, ea) + vec4(lit * 0.55 * (1.0 - 0.85 * uLit) * (1.0 - ea), 0.0);
     float ng = smoothstep(0.0, 0.4, uNight);
-    gl_FragColor = g * day.a * (ng + (1.0 - ng) * uLit * 0.95 * ea) * open() * min(uStrength, 1.0) * whole();
+    fragColor = g * day.a * (ng + (1.0 - ng) * uLit * 0.95 * ea) * open() * min(uStrength, 1.0) * whole();
     return;
   }
   c *= mix(1.0, mix(0.80, 0.45, ea), uLit * (1.0 - uNight));
-  gl_FragColor = vec4(c, 1.0) * day.a * min(uStrength, 1.0) * whole();
+  fragColor = vec4(c, 1.0) * day.a * min(uStrength, 1.0) * whole();
 }`;
 
 // Марево: горячий воздух преломляет всё, что под ним, — кипит на месте и тянется по ветру.
@@ -284,16 +283,16 @@ void main() {
   // Само пламя и камни гнутся слабее, чем земля вокруг.
   float k = uHaze * (0.85 + 0.6 * min(fr, 1.0)) * mix(0.30, 1.0, smoothstep(0.85, 1.5, d)) * min(1.0, uFlame * 1.5);
   vec2 off = o * 0.135 * k * uR * uGrid * uZoom / uScreen;
-  vec3 col = texture2D(uScene, clamp(vUv + off, vec2(0.001), vec2(0.999))).rgb * (1.0 + 0.13 * z * k);
-  gl_FragColor = vec4(col, 1.0) * open() * whole() * smoothstep(${HAZE.toFixed(1)}, ${(HAZE - 0.2).toFixed(1)}, d);
+  vec3 col = texture(uScene, clamp(vUv + off, vec2(0.001), vec2(0.999))).rgb * (1.0 + 0.13 * z * k);
+  fragColor = vec4(col, 1.0) * open() * whole() * smoothstep(${HAZE.toFixed(1)}, ${(HAZE - 0.2).toFixed(1)}, d);
 }`;
 
 /** Кусок картинки сцены в запасную текстуру: читать и писать одну и ту же нельзя. */
-export const COPY_FRAG = PRECISION + `
-varying vec2 vPos;
-varying vec2 vUv;
+export const COPY_FRAG = HEAD + `
+in vec2 vPos;
+in vec2 vUv;
 uniform sampler2D uScene;
-void main() { gl_FragColor = vec4(texture2D(uScene, vUv).rgb, 1.0); }`;
+void main() { fragColor = vec4(texture(uScene, vUv).rgb, 1.0); }`;
 
 /* ------------------------------ Искры ------------------------------ */
 
@@ -359,10 +358,10 @@ export function sparks() {
   return sparkGeometry;
 }
 
-export const SPARK_VERT = `
+export const SPARK_VERT = `#version 300 es
 precision highp float;
-attribute vec4 a0;   // род, группа, номер, доля
-attribute vec4 a1;   // вдоль (или x), поперёк (или y), 0 лента / 1 ореол, сквозной номер
+in vec4 a0;   // род, группа, номер, доля
+in vec4 a1;   // вдоль (или x), поперёк (или y), 0 лента / 1 ореол, сквозной номер
 uniform mat3 projectionMatrix;
 uniform mat3 translationMatrix;
 uniform float uTime, uR, uGrid, uAmount, uNight, uMin, uWind;
@@ -372,7 +371,7 @@ uniform vec4 uPop[3]; uniform vec3 uPopB[3]; uniform vec2 uCoal[32];
 uniform float uJit;
 uniform vec4 uBounds;
 uniform sampler2D uMask;
-varying vec4 vA; varying vec4 vB; varying vec2 vUv; varying vec2 vCut;
+out vec4 vA; out vec4 vB; out vec2 vUv; out vec2 vCut;
 float h1(float x) { return fract(sin(x * 12.9898) * 43758.5453); }
 float gK, gD, gRise, gAmp, gSd, gVz;
 vec2 gP, gV, gDr, gUp;
@@ -464,7 +463,7 @@ void main() {
   float lf = u / life;
   vis *= step(0.0, u) * step(lf, 1.0);
   if (vis < 0.5) return;
-  if (uJit > 0.0 && texture2DLod(uMask, ((uCenter + gP * uR) * uGrid - uBounds.xy) / uBounds.zw, 0.0).r < 0.5) return;
+  if (uJit > 0.0 && textureLod(uMask, ((uCenter + gP * uR) * uGrid - uBounds.xy) / uBounds.zw, 0.0).r < 0.5) return;
   float tw = 0.72 + 0.28 * sin(uTime * mix(17.0, 33.0, gSd) + gSd * 40.0);
   if (kind > 0.5 && kind < 1.5) tw = 0.85 + 0.15 * sin(uTime * 9.0 + gSd * 40.0);
   float li = smoothstep(0.0, 0.05, u) * pow(1.0 - lf, 0.55) * tw * gain;
@@ -493,8 +492,8 @@ void main() {
   gl_Position = vec4((projectionMatrix * s).xy, 0.0, 1.0);
 }`;
 
-export const SPARK_FRAG = PRECISION + `
-varying vec4 vA; varying vec4 vB; varying vec2 vUv; varying vec2 vCut;
+export const SPARK_FRAG = HEAD + `
+in vec4 vA; in vec4 vB; in vec2 vUv; in vec2 vCut;
 uniform float uNight, uPass, uStrength, uDepthAt, uLit;
 uniform sampler2D uDepth, uCut;
 vec3 heat(float h) {
@@ -524,15 +523,15 @@ void main() {
     float k = b * smoothstep(0.0, 0.35, li);
     o = vec4(c * g * vA.y * mix(0.26, 0.40, uNight) * (1.0 - k) + bc * k * max(1.0, vA.y), k * 0.6 * smoothstep(0.35, 0.80, vA.x));
   }
-  o *= min(uStrength, 1.0) * (1.0 - texture2D(uCut, vCut).r);
+  o *= min(uStrength, 1.0) * (1.0 - texture(uCut, vCut).r);
   // Под лампой днём искры рисует второй проход, под ней они зеленеют.
   if (uPass < 0.5) o *= 1.0 - 0.9 * uLit * (1.0 - uNight);
   else {
-    vec4 d = texture2D(uDepth, vUv);
+    vec4 d = texture(uDepth, vUv);
     float ng = smoothstep(0.0, 0.4, uNight);
     o *= (ng + (1.0 - ng) * uLit) * step(d.g - 0.5 / 255.0, uDepthAt) * step(uDepthAt, 254.5 / 255.0 - d.r);
   }
-  gl_FragColor = o;
+  fragColor = o;
 }`;
 
 /* ------------------------------ Кадры ------------------------------ */
@@ -578,13 +577,14 @@ async function load() {
   checkShaders([["campfire", CAMP], ["hearth", HEARTH_FRAG], ["haze", HAZE_FRAG], ["copy", COPY_FRAG], ["sparks", SPARK_FRAG]]);
   const tex = (n) => ownTexture(`${DIR}/${n}.webp`);
   const [lines, body, gas, glow, day, light, ember] = await Promise.all([
-    grey("lines", true), grey("body"), grey("gas"), grey("glow"), tex("hearth_day"), tex("hearth_light"), tex("hearth_ember")
+    grey("lines", true), grey("body"), grey("gas"), grey("glow"), tex("hearth_day"), tex("hearth_light"), tex("hearth_ember"),
+    allBuilt([[VERT, CAMP], [VERT, HEARTH_FRAG], [VERT, HAZE_FRAG], [VERT, COPY_FRAG], [SPARK_VERT, SPARK_FRAG]])
   ]);
   if (!day || !light || !ember) throw new Error("hearth");
   return { lines, body, gas, glow, day, light, ember };
 }
 
-/** Загрузить кадры один раз на игрока; `then` — когда готово. */
+/** Загрузить кадры и собрать шейдеры один раз на игрока; `then` — когда готово. */
 function ready(then) {
   if (assets) return true;
   loading ??= load().then((a) => { assets = a; }, (err) => { failed = true; console.error(`${MODULE_ID} | campfire`, err); });
