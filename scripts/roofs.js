@@ -325,8 +325,7 @@ function keepTokenOpened(open) {
 }
 
 /** Точка сцены под крышей (по контуру, дворы — снаружи). */
-function inside(tile, p) {
-  const sh = shapeOf(tile);
+function inside(sh, p) {
   return sh.box.contains(p.x, p.y) && inRings(sh.rings, p);
 }
 
@@ -334,6 +333,7 @@ function inside(tile, p) {
  * Видит ли точку земли хоть один из токенов — быстро: `testVisibility` ядра заводит запись на
  * каждую точку, а модули зрения (vision-5e) прогоняют по ней все виды чувств, и так каждый
  * кадр шага. Видно то же, что ядро рисует в маску: круг зрения, а дальше него — освещённое.
+ * Проверка — своя на каждую крышу (`box`): лампы, чей свет до неё не достаёт, не спрашиваем.
  */
 function spotter(sources) {
   const level = canvas.level, elevation = level?.elevation.base ?? 0;
@@ -341,17 +341,32 @@ function spotter(sources) {
   const Mode = foundry.canvas.perception.DetectionMode;
   // С другой высоты взгляд упирается ещё и в полы с потолками — это спросить у ядра.
   const blocked = (s, point) => s.origin.elevation !== elevation && Mode._testCollision(s, { point, level }, s.los);
-  return ({ x, y }) => {
+  // Общий свет сцены — тоже источник, но без рамки и с проверкой темноты: его не отсеиваем.
+  const sun = canvas.environment.globalLightSource;
+  const lights = canvas.effects.lightSources.filter((l) => l.active && l !== sun);
+  const frame = (l) => l.shape?.bounds ?? l.shape?.getBounds?.();
+  const reaches = (l, box) => frame(l)?.intersects(box) ?? true;
+  return (box) => {
+    const near = new Set(lights.filter((l) => reaches(l, box)));
+    const condition = (l) => l === sun || near.has(l);
+    const inLight = (point) => {
+      if (!sun.active && !near.some((l) => frame(l)?.contains(point.x, point.y) ?? true)) return false;
+      return canvas.effects.testInsideLight(point, { condition });
+    };
+    const seers = lamps.filter((l) => reaches(l, box));
+    return (p) => sees(p, seers, inLight);
+  };
+  function sees({ x, y }, seers, inLight) {
     const point = { x, y, elevation };
     let lit = null;
     for (const s of sources) {
       if (s.radius > 0 && s.shape.contains(x, y) && !blocked(s, point)) return true;
       if (lit === false || !(s.lightRadius > 0) || !s.light.contains(x, y)) continue;
-      lit ??= canvas.effects.testInsideLight(point);
+      lit ??= inLight(point);
       if (lit && !blocked(s, point)) return true;
     }
-    return lamps.some((l) => l.testPoint(point));
-  };
+    return seers.some((l) => l.testPoint(point));
+  }
 }
 
 /** Виден ли край крыши. Точка, видная в прошлый раз, обычно видна и теперь — с неё и начать. */
@@ -380,13 +395,22 @@ function drawRoof(sight, parts) {
 /** Имя рисунка с крышами, что помнятся в тумане. */
 const MEMORY = `${MODULE_ID}.roofs`;
 
-/** Разведана ли улица у края крыши. Да — это надолго: пока туман не сбросят (тогда он новый). */
+/** Сколько раз менялось разведанное: Foundry снимает его с видеокарты не чаще двух раз в секунду. */
+let exploredTimes = 0;
+
+/** Разведана ли улица у края крыши. Да — это надолго: пока туман не сбросят (тогда он новый).
+ * Нет — до следующей перемены в разведанном: спрашивать каждый кадр шага долго и незачем. */
 function rimKnown(sh) {
   const fog = canvas.fog.sprite;
   if (sh.fog === fog) return true;
-  if (!sh.rim.some((p) => canvas.fog.isPointExplored(p))) return false;
-  sh.fog = fog;
-  return true;
+  if (sh.unknown === fog && sh.asked === exploredTimes) return false;
+  if (sh.rim.some((p) => canvas.fog.isPointExplored(p))) {
+    sh.fog = fog;
+    return true;
+  }
+  sh.unknown = fog;
+  sh.asked = exploredTimes;
+  return false;
 }
 
 /**
@@ -422,22 +446,22 @@ function drawSeenRoofs(group) {
   const sources = [...canvas.effects.visionSources].filter((s) => s.active && !s.isPreview && !s.isBlinded);
   if (!sources.length) return;
   const reach = sources.map((s) => s.los?.bounds ?? s.los?.getBounds?.()).filter(Boolean);
-  const sees = spotter(sources);
+  const eyes = spotter(sources);
   for (const tile of roofs()) {
     if (handled(tile) || opened(tile)) continue;
     const sh = shapeOf(tile);
     // Крыша далеко за линией взгляда всех токенов — край не проверяем.
     if (reach.length && !reach.some((b) => b.intersects(sh.box))) continue;
-    if (rimSeen(sh, sees)) drawRoof(sight, sh.parts);
+    if (rimSeen(sh, eyes(sh.box))) drawRoof(sight, sh.parts);
   }
 }
 
-/** Закрытые крыши: Foundry спрашивает о каждой двери подряд, список на всех один в кадр. */
+/** Закрытые крыши — высота и контур: Foundry спрашивает о каждой двери подряд, список на всех один в кадр. */
 let shut = null, shutAt = -1;
 function closedRoofs() {
   const now = canvas.app.ticker.lastTime;
   if (!shut || shutAt !== now) {
-    shut = roofs().filter((t) => !opened(t));
+    shut = roofs().filter((t) => !opened(t)).map((t) => ({ elevation: t.document.elevation, shape: shapeOf(t) }));
     shutAt = now;
   }
   return shut;
@@ -446,14 +470,14 @@ function closedRoofs() {
 /** Обе стороны двери (на полклетки от неё) под непрозрачной крышей, что выше её пола. */
 function underRoof(wall) {
   const floor = floorOf(wall.document);
-  const list = closedRoofs().filter((t) => t.mesh && !t.mesh.destroyed && t.document.elevation > floor);
+  const list = closedRoofs().filter((roof) => roof.elevation > floor);
   if (!list.length) return false;
   const [x, y] = wall.midpoint;
   const ray = wall.toRay();
   const len = Math.hypot(ray.dx, ray.dy) || 1;
   const off = canvas.grid.size / 2;
   const [nx, ny] = [(-ray.dy / len) * off, (ray.dx / len) * off];
-  const covered = (p) => list.some((t) => inside(t, p));
+  const covered = (p) => list.some((roof) => inside(roof.shape, p));
   return covered({ x: x + nx, y: y + ny }) && covered({ x: x - nx, y: y - ny });
 }
 
@@ -562,9 +586,12 @@ export function registerRoofs() {
   }
 
   Hooks.on("visibilityRefresh", drawSeenRoofs);
-  Hooks.on("canvasReady", () => { lastState = ""; removed = []; shut = null; });
+  Hooks.on("canvasReady", () => { lastState = ""; removed = []; shut = null; exploredTimes++; });
   // Разведали улицу — у неё помнятся и крыши.
-  Hooks.once("canvasReady", () => canvas.fog.addEventListener("explored", () => { if (canvas.ready) remember(); }));
+  Hooks.once("canvasReady", () => canvas.fog.addEventListener("explored", () => {
+    exploredTimes++;
+    if (canvas.ready) remember();
+  }));
   watchSurfaces();
 
   const DoorControl = foundry.canvas.containers.DoorControl;
