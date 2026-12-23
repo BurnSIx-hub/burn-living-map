@@ -1,20 +1,22 @@
 // Погода на земле. Падает сам снег или дождь Foundry (погода сцены), а здесь —
 // что от него остаётся на полу:
-//   снег (`snow`, `blizzard`) — то тут, то там наметает снег: сугробик из
-//     бугров, круглый холмик, длинный намёт по ветру, серп, горсть комков или
-//     просто порошу; растёт, держится несколько секунд и тает. Намёты и серпы
-//     ложатся по одному ветру сцены, в метель их больше;
+//   снег (`snow`, `blizzard`) — то тут, то там наметает снег. Это одно поле высоты на всю сцену,
+//     а не штампы: пятна разной величины и формы, где по ветру вытянуты, где комом, со светом и
+//     тенью, рваным краем и порошей вокруг. Каждое место копит снег и теряет его в свой срок;
+//     Скалы снег видит по стенам сцены и по областям «Высота»: на обрыве и у края его нет,
+//     у подножия — вал;
 //   дождь (`rain`, `rainStorm`) — пол мокнет: слабые отражения неба в лужах,
 //     круги от капель и мелкие брызги.
 // Под крышами (тайлы, что не пускают погоду, и крыши Boundless), под потолком этажа, в областях
 // ядра «без погоды» и в воде, лаве и болоте ничего нет.
 // Рисует каждый игрок у себя; на полу, под токенами; свет Foundry ложится сверху.
 
-import { VERT } from "./shaders.js";
-import { surfaceAt } from "./particles.js";
+import { VERT300 } from "./shaders.js";
+import { built } from "./compile.js";
+import { once } from "./clock.js";
 import { floorPicture, isUpper } from "./tiles.js";
 import { boundlessRoofs, boundlessRoofsBaked, onBoundlessRoof } from "./boundless.js";
-import { CUT, hasEffect, onReveal, watchEffects } from "./fx.js";
+import { CUT, effectsOf, FX_TYPE, hasEffect, HEIGHT, onReveal, watchEffects } from "./fx.js";
 import { opt, weatherPower } from "./settings.js";
 
 const MODULE_ID = "burn-living-map";
@@ -26,20 +28,20 @@ const GROUND = 640;
 const MASK_SCALE = 0.125;
 /** …но не больше стольких точек по стороне: в мире на 1000 клеток восьмая доля — это гигабайт. */
 const MASK_MAX = 4096;
-/** Сугробов на экране одновременно, не больше. */
-const DRIFT_CAP = 45;
-/** Сколько сугробов в секунду на 100 клеток видимой сцены при обычном снеге. */
-const DRIFT_RATE = 0.9;
+/** Обычный снег, что пошёл при игроке, ложится столько секунд; метель — вдвое дольше. */
+const SNOWFALL = 12;
 
-let drifts = null;
-const heaps = [];
-let sheen = null;
+/** Слой на полу: `{ mesh, mask, frag }` — снег или мокрый пол; один, погода у сцены одна. */
+let ground = null;
 let ticking = false;
-let textures = null;
-/** Время мокрого пола: пересборка маски не сдвигает блики и круги от капель. */
-let wetTime = Math.random() * 100;
-/** Куда дует ветер на этой сцене, радианы: намёты вытянуты по нему. */
-let wind = 0;
+/** Сколько намело (1 — обычный снег): меняется постепенно вслед за силой погоды. `null` — уже лежит. */
+let laid = null;
+/** Сцена прошлой сборки: пошёл ли снег при игроке или он пришёл на снежную. */
+let last = null;
+/** Перерисовать маску чуть погодя: ставит `registerWeather`. */
+let repaint = null;
+/** Время общее для всех: у игроков за столом снег лежит одинаково. */
+const clock = () => (game.time.serverTime / 1000) % 36000;
 
 const on = () => opt("enabled") && opt("groundWeather");
 
@@ -55,20 +57,13 @@ export function rebuildWeather() {
   clearWeather();
   if (!canvas.ready || !canvas.primary || !on()) return;
   const w = canvas.scene?.weather ?? "";
-  if (SNOW[w]) {
-    texturesReady();
-    // Ветер у сцены свой и постоянный: от её id, чтобы у всех игроков один.
-    wind = [...(canvas.scene.id ?? "")].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 3600, 7) / 3600 * Math.PI * 2;
-    drifts = new PIXI.Container();
-    drifts.name = `${MODULE_ID}.drifts`;
-    drifts.eventMode = "none";
-    drifts.elevation = floorHere();
-    drifts.sortLayer = GROUND;
-    drifts.sort = 0;
-    canvas.primary.addChild(drifts);
-  }
-  if (RAIN[w]) sheen = wetFloor(RAIN[w]);
-  if (!drifts && !sheen) return;
+  // Пришёл на снежную сцену — снег уже лежит; включили при игроке — ложится с нуля.
+  if (!SNOW[w]) laid = 0;
+  else if (last !== canvas.scene.id) laid = null;
+  last = canvas.scene.id;
+  if (SNOW[w]) ground = lay(SNOW_FRAG, GROUND, 0, snowLook());
+  else if (RAIN[w]) ground = lay(WET_FRAG, 1, -1, { uHeavy: RAIN[w] });
+  if (!ground) return;
   canvas.primary.sortDirty = true;
   if (!ticking) {
     canvas.app.ticker.add(tick);
@@ -79,14 +74,17 @@ export function rebuildWeather() {
 function clearWeather() {
   if (ticking) canvas.app?.ticker.remove(tick);
   ticking = false;
-  heaps.length = 0;
-  if (drifts && !drifts.destroyed) drifts.destroy({ children: true });
-  drifts = null;
-  if (sheen) {
-    if (!sheen.mesh.destroyed) sheen.mesh.destroy();
-    sheen.mask.destroy(true);
-  }
-  sheen = null;
+  if (!ground) return;
+  if (!ground.mesh.destroyed) ground.mesh.destroy();
+  ground.mask.destroy(true);
+  ground = null;
+}
+
+/** Ветер и рисунок снега у сцены свои и постоянные: от её id, чтобы у всех игроков одни. */
+function snowLook() {
+  const n = [...(canvas.scene.id ?? "")].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 3600, 7);
+  const a = (n / 1800) * Math.PI;
+  return { uWind: new Float32Array([Math.cos(a), Math.sin(a)]), uSeed: n / 20, uHeavy: SNOW[canvas.scene.weather] };
 }
 
 /** Тайлы-крыши: Foundry не пускает под них погоду. Крыши ниже этого этажа его не накрывают. */
@@ -141,342 +139,417 @@ const sheltered = () => canvas.scene.regions.filter((region) => region.behaviors
 /** Всё, что держит погоду над этим этажом, и его пол (пусто — пол везде). */
 const covers = () => ({ tiles: roofs(), meshes: meshRoofs(), regions: [...ceilings(), ...sheltered()], floors: boundlessFloors() });
 
-function covered(x, y, { tiles, meshes, regions, floors }) {
-  const p = { x, y };
-  if (floors.length && !floors.some((r) => r.polygonTree?.testPoint(p))) return true;
-  return regions.some((r) => r.polygonTree?.testPoint(p)) || meshes.some((m) => m.containsCanvasPoint(p)) || tiles.some((t) => {
-    try {
-      return t.mesh.containsCanvasPoint(p);
-    } catch {
-      return t.bounds?.contains(x, y) ?? false;
+/* ------------------------------ Скалы ------------------------------ */
+
+/** Полоса скалы и вал под ней, в клетках от кромки вниз. */
+const ROCK = [-0.35, 1.35], HEAP = [0, 2.3];
+/** То же, когда неизвестно, какая сторона ниже: поровну в обе. */
+const ROCK_BOTH = [0, 0.75], HEAP_BOTH = [0, 1.3];
+/** Прямая перемычка не длиннее стольких клеток между глухими стенами — окно, а не скала. */
+const WINDOW = 5;
+
+/**
+ * Кромки обрывов — ломаные по стенам, через которые не пройти, но видно и светит. Картограф
+ * ведёт их так, что низ — справа по ходу `[dy, -dx]`, поэтому его отрезки не переворачиваем.
+ * Стена вдоль кромки области «Высота» не в счёт: область о своём обрыве знает больше.
+ */
+function cliffs(sided, list) {
+  const level = canvas.level?.id, low = [], solid = new Set(), from = new Map(), to = new Map();
+  const key = (p) => `${Math.round(p[0] / 4)},${Math.round(p[1] / 4)}`;
+  const put = (map, p, seg) => { const k = key(p); map.has(k) ? map.get(k).push(seg) : map.set(k, [seg]); };
+  for (const { document: d } of canvas.walls?.placeables ?? []) {
+    if (level && !d.includedInLevel(level)) continue;
+    const a = [d.c[0], d.c[1]], b = [d.c[2], d.c[3]];
+    if (d.sight || d.door) solid.add(key(a)).add(key(b));
+    else if (d.move && !d.light && !alongLand(a, b, list)) {
+      const seg = { a, b };
+      low.push(seg);
+      put(from, a, seg);
+      put(to, b, seg);
     }
-  });
+  }
+  const taken = new Set();
+  const take = (map, p) => {
+    const seg = map.get(key(p))?.find((g) => !taken.has(g));
+    if (seg) taken.add(seg);
+    return seg;
+  };
+  const lines = [];
+  for (const seg of low) {
+    if (taken.has(seg)) continue;
+    taken.add(seg);
+    const line = [seg.a, seg.b];
+    for (let g, p; ;) {
+      p = line.at(-1);
+      if ((g = take(from, p))) line.push(g.b);
+      else if (!sided && (g = take(to, p))) line.push(g.a);
+      else break;
+    }
+    for (let g, p; ;) {
+      p = line[0];
+      if ((g = take(to, p))) line.unshift(g.a);
+      else if (!sided && (g = take(from, p))) line.unshift(g.b);
+      else break;
+    }
+    if (!isWindow(line, solid, key)) lines.push(line);
+  }
+  return lines;
 }
 
-/* ------------------------------ Сугробы ------------------------------ */
+/** Окно или решётка: прямая короткая перемычка, оба конца на глухих стенах. */
+function isWindow(line, solid, key) {
+  const a = line[0], b = line.at(-1), size = canvas.grid.size, len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  if (!len || len > WINDOW * size || !solid.has(key(a)) || !solid.has(key(b))) return false;
+  return line.every((p) => Math.abs((p[0] - a[0]) * (b[1] - a[1]) - (p[1] - a[1]) * (b[0] - a[0])) / len < 0.1 * size);
+}
 
-function bake(draw, size) {
-  const root = new PIXI.Container();
-  draw(root, size);
-  const tex = canvas.app.renderer.generateTexture(root, {
-    resolution: 1, multisample: PIXI.MSAA_QUALITY.HIGH,
-    region: new PIXI.Rectangle(-size, -size, size * 2, size * 2)
-  });
+/** Полоса вдоль ломаных: от `band[0]` до `band[1]` клеток вбок, на изломах — с клином. */
+function ribbon(lines, band, sides, color) {
+  const v = [], size = canvas.grid.size;
+  const tri = (...pts) => { for (const p of pts) v.push(p[0], p[1]); };
+  for (const line of lines) {
+    const closed = line.length > 3 && Math.hypot(line[0][0] - line.at(-1)[0], line[0][1] - line.at(-1)[1]) < 4;
+    for (const side of sides) {
+      let last = null;
+      const span = closed ? line.length + 1 : line.length;
+      for (let k = 1; k < span; k++) {
+        const p = line[k - 1] ?? line[0], q = line[k] ?? line[1];
+        const dx = q[0] - p[0], dy = q[1] - p[1], l = Math.hypot(dx, dy);
+        if (l < 0.5) continue;
+        const n = [(dy / l) * side * size, (-dx / l) * side * size];
+        const off = (o, m, t) => [o[0] + m[0] * t, o[1] + m[1] * t];
+        for (const t of band) if (t && last) tri(p, off(p, last, t), off(p, n, t));
+        if (k < line.length) {
+          const a = off(p, n, band[0]), b = off(p, n, band[1]), c = off(q, n, band[1]), d = off(q, n, band[0]);
+          tri(a, b, c, a, c, d);
+        }
+        last = n;
+      }
+    }
+  }
+  const verts = new Float32Array(v), index = new Uint32Array(v.length / 2).map((_, i) => i);
+  return new PIXI.Mesh(new PIXI.MeshGeometry(verts, new Float32Array(v.length), index), new PIXI.MeshMaterial(PIXI.Texture.WHITE, { tint: color }));
+}
+
+/** Скалы на маске: зелёным — где снегу не удержаться, синим — вал у подножия. */
+const BARE = 0x00ff00, BANK = 0x0000ff;
+
+/** Слой скал на маске: складывается с прочими, края размыты; `cell` — клетка в точках маски. */
+function reliefLayer(root, color, cell) {
+  const box = root.addChild(new PIXI.Container());
+  const soft = new PIXI.BlurFilter(Math.max(0.5, (color === BARE ? 0.12 : 0.36) * cell), 4, 1);
+  soft.blendMode = PIXI.BLEND_MODES.ADD;
+  box.filters = [soft];
+  return box;
+}
+
+/** Скалы, найденные по стенам. */
+function paintCliffs(root, cell, list) {
+  const sided = !!canvas.scene.flags?.["burn-kartograf"], sides = sided ? [1] : [1, -1];
+  const lines = cliffs(sided, list);
+  if (!lines.length) return;
+  reliefLayer(root, BARE, cell).addChild(ribbon(lines, sided ? ROCK : ROCK_BOTH, sides, BARE));
+  reliefLayer(root, BANK, cell).addChild(ribbon(lines, sided ? HEAP : HEAP_BOTH, sides, BANK));
+}
+
+/* ------------------------------ Высота ------------------------------ */
+
+// Области с эффектом «Высота» — высота места в клетках над землёй сцены. Обрыв идёт по кромке
+// области, где высоты по обе стороны разные: ширина его — разница, низ — там, где ниже. Поэтому
+// у террас бок о бок лишних обрывов нет. Меньшая область лежит поверх большей.
+
+/** Пропасть глубже любой ямы. */
+const ABYSS = -6;
+/** Высоты в открытых окнах, ещё не сохранённые: uuid поведения → `{ region, relief, rise }`. */
+const trying = new Map();
+/** Подсветка обрыва и вала, пока такое окно открыто. */
+let guide = null;
+
+/** Области этажа. */
+function regionsHere() {
+  const level = canvas.level?.id;
+  return canvas.scene.regions.filter((region) => !level || region.includedInLevel(level));
+}
+
+/** Области с высотой: `{ region, relief, rise }`, от большей к меньшей. */
+function landsOf(regions) {
+  const list = regions.flatMap((region) => effectsOf(region).filter((s) => s.effect === HEIGHT && !trying.has(s.id))
+    .map(({ f }) => ({ region, relief: f.relief ?? "height", rise: Number(f.rise ?? 0) })));
+  for (const land of trying.values()) if (regions.includes(land.region)) list.push(land);
+  return list.sort((a, b) => b.region.area - a.region.area);
+}
+
+const steep = (list) => list.filter((land) => land.relief !== "slope");
+const heightOf = (land) => (land.relief === "abyss" ? ABYSS : land.rise);
+
+/** Высота точки: у самой малой из областей, где она лежит; вне их — 0. */
+function heightAt(list, x, y) {
+  for (let i = list.length - 1; i >= 0; i--) {
+    const { region } = list[i];
+    if (region.bounds.contains(x, y) && region.polygonTree.testPoint({ x, y })) return heightOf(list[i]);
+  }
+  return 0;
+}
+
+/** Идёт ли стена вдоль кромки одной из этих областей: оба конца и середина не дальше клетки. */
+function alongLand(a, b, list) {
+  if (!list.length) return false;
+  const size = canvas.grid.size;
+  const points = [a, b, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]].map(([x, y]) => ({ x, y }));
+  return list.some(({ region }) => region.bounds.clone().pad(size).contains(a[0], a[1]) && points.every((p) => region.polygons.some(({ points: v }) => {
+    for (let i = 0, j = v.length - 2; i < v.length; j = i, i += 2) {
+      const q = foundry.utils.closestPointToSegment(p, { x: v[j], y: v[j + 1] }, { x: v[i], y: v[i + 1] });
+      if (Math.hypot(q.x - p.x, q.y - p.y) < size) return true;
+    }
+    return false;
+  })));
+}
+
+/** Обрывы по кромкам областей: `{ region, low, drop, line }` — уровень подножия, перепад и ломаная, низ справа по ходу. */
+function ledges(list) {
+  const size = canvas.grid.size, out = [];
+  for (const { region } of list) {
+    for (const { points: v } of region.polygons) {
+      const runs = [];
+      let run = null;
+      for (let i = 0; i < v.length; i += 2) {
+        const x = v[i], y = v[i + 1], dx = v[(i + 2) % v.length] - x, dy = v[(i + 3) % v.length] - y, l = Math.hypot(dx, dy);
+        if (l < 0.5) continue;
+        // Мелкими кусками: сосед мог кончиться посреди длинной стороны.
+        const parts = Math.ceil(l / (size / 2)), nx = (dy / l) * size * 0.15, ny = (-dx / l) * size * 0.15;
+        for (let k = 0; k < parts; k++) {
+          const at = (t) => [x + dx * t / parts, y + dy * t / parts];
+          const m = at(k + 0.5), right = heightAt(list, m[0] + nx, m[1] + ny), left = heightAt(list, m[0] - nx, m[1] - ny);
+          if (right === left) run = null;
+          else if (run?.right === right && run.left === left) run.line.push(at(k + 1));
+          else runs.push(run = { right, left, line: [at(k), at(k + 1)] });
+        }
+      }
+      // Обход начался посреди обрыва: конец и начало — один кусок.
+      const head = runs[0], tail = runs.at(-1);
+      if (runs.length > 1 && head.right === tail.right && head.left === tail.left && head.line[0][0] === v[0] && head.line[0][1] === v[1] && run === tail) {
+        head.line.unshift(...runs.pop().line.slice(0, -1));
+      }
+      for (const { right, left, line } of runs) out.push({ region, low: Math.min(right, left), drop: Math.abs(right - left), line: right < left ? line : line.reverse() });
+    }
+  }
+  return out;
+}
+
+/**
+ * Обрывы областей на маске. Обрыв и вал ложатся только на то, что не выше их подножия; `lip` —
+ * ещё и полоска поверху. Области идут от большей к меньшей: склон стирает обрывы тех, что под ним.
+ */
+function paintLedges(root, cell, list, lip = true) {
+  const lands = steep(list), all = ledges(lands), { sceneRect } = canvas.dimensions;
+  const { NORMAL, ERASE, SRC_ATOP } = PIXI.BLEND_MODES;
+  for (const low of new Set(all.map((ledge) => ledge.low))) {
+    for (const color of [BARE, BANK]) {
+      const box = reliefLayer(root, color, cell);
+      const floor = box.addChild(new PIXI.Graphics());
+      if (low >= 0) floor.beginFill(0x000000, 1).drawShape(sceneRect.clone()).endFill();
+      for (const land of lands) fill(box, [land.region], 0x000000, heightOf(land) <= low ? NORMAL : ERASE);
+      for (const { region, relief } of list) {
+        if (relief === "slope") fill(box, [region], 0x000000, SRC_ATOP);
+        for (const { drop, line } of all.filter((ledge) => ledge.low === low && ledge.region === region)) {
+          box.addChild(ribbon([line], [0, color === BARE ? drop : drop * 1.33 + 0.5], [1], color)).blendMode = SRC_ATOP;
+          if (lip && color === BARE) box.addChild(ribbon([line], [-Math.min(0.35, drop / 2), 0], [1], color));
+        }
+      }
+    }
+  }
+}
+
+/** Пропасти: без меньших областей, что лежат поверх них. */
+function paintAbyss(root, list, color) {
+  if (!list.some((land) => land.relief === "abyss")) return;
+  // Свой слой: иначе `ERASE` стёр бы и то, что уже на маске.
+  const box = root.addChild(new PIXI.Container());
+  box.filters = [new PIXI.AlphaFilter(1)];
+  for (const { region, relief } of steep(list)) fill(box, [region], color, relief === "abyss" ? PIXI.BLEND_MODES.NORMAL : PIXI.BLEND_MODES.ERASE);
+}
+
+/** Где скал по стенам нет: пологие склоны и мосты. Небо (красный) остаётся. */
+const flatten = (root, regions) => fill(root, regions, 0xff0000, PIXI.BLEND_MODES.MULTIPLY);
+
+/** Высота, которую сейчас выбирают в окне поведения `id`; `null` — окно закрыли. */
+export function tryLand(id, land) {
+  if (land) trying.set(id, land);
+  else if (!trying.delete(id)) return;
+  drawGuide();
+  repaint?.();
+}
+
+function dropGuide() {
+  if (guide && !guide.destroyed) guide.destroy({ children: true, texture: true, baseTexture: true });
+  guide = null;
+}
+
+/** Подсветить на карте обрывы (оранжевым), валы (голубым) и пропасть (лиловым). */
+export const drawGuide = once(() => {
+  dropGuide();
+  if (!canvas.ready || ![...trying.values()].some((land) => land.region.parent === canvas.scene)) return;
+  const r = canvas.dimensions.sceneRect, rt = blankMask(r), root = maskRoot(rt, r), list = landsOf(regionsHere());
+  // Непрозрачная подложка: иначе размытый край делится на почти нулевую прозрачность и светится.
+  root.addChild(new PIXI.Graphics()).beginFill(0x000000, 1).drawRect(r.x, r.y, r.width, r.height).endFill();
+  paintLedges(root, canvas.grid.size * root.scale.x, list, false);
+  paintAbyss(root, list, 0xff0000);
+  canvas.app.renderer.render(root, { renderTexture: rt, clear: true });
   root.destroy({ children: true });
-  return tex;
-}
+  guide = canvas.interface.addChild(new PIXI.Sprite(rt));
+  guide.position.set(r.x, r.y);
+  guide.width = r.width;
+  guide.height = r.height;
+  guide.eventMode = "none";
+  const paint = new PIXI.ColorMatrixFilter();
+  paint.matrix = [0.5, 0.55, 0.45, 0, 0, 0.2, -0.25, 0.8, 0, 0, 0.8, -0.9, 1, 0, 0, 0.5, 0, 0.5, 0, 0];
+  guide.filters = [paint];
+});
 
-/** Неровный круг: радиус гуляет по нескольким гармоникам. */
-function blob(cx, cy, r, rnd, sq = 1, n = 36) {
-  const k = [0.1 + rnd() * 0.12, rnd() * 0.1, rnd() * 0.07], ph = [rnd() * 6.3, rnd() * 6.3, rnd() * 6.3];
-  const pts = [];
-  for (let i = 0; i < n; i++) {
-    const a = (i / n) * Math.PI * 2;
-    const d = r * (1 + k[0] * Math.sin(a * 2 + ph[0]) + k[1] * Math.sin(a * 3 + ph[1]) + k[2] * Math.sin(a * 6 + ph[2]));
-    pts.push(cx + Math.cos(a) * d, cy + Math.sin(a) * d * sq);
+/* ------------------------------ Снег ------------------------------ */
+
+const SNOW_FRAG = `#version 300 es
+precision highp float;
+in vec2 vPos;
+out vec4 fragColor;
+uniform sampler2D uMask;
+uniform vec4 uBounds;
+uniform vec2 uWind;
+uniform float uTime, uGrid, uStrength, uAmount, uHeavy, uSeed;
+float hash(vec2 p) { p = mod(p, 289.0); p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+// Дробная часть — вычитанием, а не fract: у границы ячейки они округляются по-разному,
+// и в снегу появлялись точки.
+float noise(vec2 p) {
+  vec2 i = floor(p), f = p - i;
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
+}
+// Шум вместе с наклоном: рельеф получает свет без лишних замеров.
+vec3 slope(vec2 p) {
+  vec2 i = floor(p), f = p - i;
+  vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0), du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+  float a = hash(i), b = hash(i + vec2(1, 0)), c = hash(i + vec2(0, 1)), d = hash(i + vec2(1, 1));
+  float k = a - b - c + d;
+  return vec3(a + (b - a) * u.x + (c - a) * u.y + k * u.x * u.y, du * (vec2(b - a, c - a) + k * u.yx));
+}
+vec3 hills(vec2 p, int n) {
+  vec3 o = vec3(0.0);
+  float a = 0.5, soft = 1.0;
+  mat2 R = mat2(1.6, 1.2, -1.2, 1.6), M = mat2(1.0);
+  for (int i = 0; i < n; i++) {
+    vec3 k = slope(p);
+    o += a * vec3(k.x, k.yz * M * soft);
+    p = R * p + vec2(17.1, 9.2);
+    M = R * M;
+    a *= 0.5;
+    soft *= 0.55;
   }
-  return pts;
+  return o;
 }
-
-/**
- * Сугробик сверху: вытянутый рваный намёт из двух-трёх бугров. Край размыт,
- * под ним голубоватая тень с подветренной стороны (снизу справа), сверху
- * слева блик; вокруг — россыпь снежной крупы. Середина плотная, края сквозят.
- */
-function drift(root, s, rnd) {
-  const soft = (g, px) => {
-    const f = new PIXI.BlurFilter(px, 3);
-    f.padding = px * 3;
-    g.filters = [f];
-    return root.addChild(g);
-  };
-  const lumps = [];
-  const n = 2 + Math.floor(rnd() * 2);
-  for (let k = 0; k < n; k++) {
-    const x = (k - (n - 1) / 2) * s * 0.32 + (rnd() - 0.5) * s * 0.12;
-    lumps.push({ x, y: (rnd() - 0.5) * s * 0.16, r: s * (0.2 + 0.13 * rnd()) });
+// Открыто ли небо над местом (в клетках).
+vec3 place(vec2 p) { return texture(uMask, (p * uGrid - uBounds.xy) / uBounds.zw).rgb; }
+float open(vec2 p) { return place(p).r; }
+// Вал у подножия скалы: на самой скале его нет.
+float heap(vec2 p) { vec3 k = place(p); return k.b * (1.0 - k.g); }
+// Где сейчас намело: каждое место копит снег и теряет его в свой срок.
+float phase(vec2 i) { float h = hash(i); return 0.5 + 0.5 * sin(uTime * (0.08 + 0.10 * hash(i + 5.7)) + h * 40.0); }
+float gathered(vec2 p) {
+  vec2 i = floor(p), f = p - i;
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(phase(i), phase(i + vec2(1, 0)), u.x), mix(phase(i + vec2(0, 1)), phase(i + vec2(1, 1)), u.x), u.y);
+}
+// Глубина снега (ниже нуля — голый пол) и её наклон, в осях ветра.
+vec3 depth(vec2 q, int n) {
+  // Ветер петляет: намёты гнутся и меняют направление от места к месту.
+  vec2 s = q + 4.5 * (vec2(noise(q * 0.13 + 13.0), noise(q * 0.13 + 57.0)) - 0.5);
+  s += 1.1 * (vec2(noise(s * 0.45 + 3.1), noise(s * 0.45 + 31.7)) - 0.5);
+  vec2 along = vec2(0.6, 1.65);
+  float windy = smoothstep(0.42, 0.72, noise(q * 0.21 + 71.0) + 0.1 * (uHeavy - 1.0));
+  // Где комом, где намётом по ветру; то, чего здесь нет, не считаем.
+  vec3 lump = vec3(0.0), streak = vec3(0.0);
+  if (windy < 1.0) lump = hills(s * 1.05 + 11.0, n) * vec3(1.0, 1.05, 1.05);
+  if (windy > 0.0) streak = hills(s * along + 47.0, n) * vec3(1.0, along);
+  vec3 h = mix(lump, streak, windy);
+  // Меньше обычного снега — пятна сходят быстрее, чем прибывают сверх него.
+  float more = uAmount - 1.0;
+  h.x -= mix(0.82, 0.48, gathered(q * 0.55)) + 0.16 * (noise(q * 0.24 + 140.0) - 0.5) - more * (more < 0.0 ? 0.3 : 0.06);
+  return h;
+}
+// Крупинки: в клетке сетки одна, своего размера; чем ближе намёт, тем их больше.
+float grains(vec2 p, float many, float px) {
+  vec2 i = floor(p);
+  float h = hash(i + 2.3);
+  vec2 c = i + 0.28 + 0.44 * vec2(hash(i + 3.3), hash(i + 8.1));
+  float r = 0.10 + 0.18 * hash(i + 6.6), w = px + 0.05;
+  return step(1.0 - many, h) * smoothstep(r + w, r - w, length((p - c) * vec2(1.0, 0.8 + 0.4 * h)));
+}
+void main() {
+  vec2 p = vPos / uGrid;
+  float px = fwidth(p.x) + fwidth(p.y), m = open(p);
+  if (m < 0.3) discard;
+  mat2 W = mat2(uWind.x, -uWind.y, uWind.y, uWind.x);
+  vec2 q = W * p + uSeed;
+  vec2 L = W * normalize(vec2(-0.75, -0.65));
+  vec3 d = depth(q, 5);
+  // У крыш и воды снег сходит на нет рваным краем, а не обрезан по линейке.
+  vec2 r = mat2(0.8, 0.6, -0.6, 0.8) * p;
+  float mid = 0.5 * (noise(r * 8.0 + 5.0) + noise(p * 6.3 + 2.0));
+  vec2 at = p + 0.35 * (vec2(noise(p * 3.1 + 60.0), noise(p * 3.1 + 90.0)) - 0.5);
+  float bare = 0.0;
+  for (int i = 0; i < 8; i++) {
+    float a = 0.7854 * float(i);
+    bare += 0.125 * (1.0 - open(at + (i % 2 == 0 ? 0.18 : 0.4) * vec2(cos(a), sin(a))));
   }
-  const shape = (g, dx, dy, grow, color, alpha) => {
-    g.beginFill(color, alpha);
-    for (const l of lumps) g.drawPolygon(blob(l.x + dx, l.y + dy, l.r * grow, rnd, 0.62));
-    g.endFill();
-  };
-  // Тень, тело, блик — каждое мягким краем.
-  const shadow = new PIXI.Graphics();
-  shape(shadow, s * 0.07, s * 0.08, 1.05, 0x3c4e6e, 0.5);
-  soft(shadow, s * 0.08);
-  const body = new PIXI.Graphics();
-  shape(body, 0, 0, 1.15, 0xe8eef8, 0.55);
-  shape(body, 0, 0, 0.95, 0xf4f8ff, 0.9);
-  soft(body, s * 0.05);
-  const light = new PIXI.Graphics();
-  shape(light, -s * 0.05, -s * 0.05, 0.55, 0xffffff, 0.8);
-  soft(light, s * 0.06);
-  // Крупа вокруг: мелкие комочки, гуще у намёта.
-  const dust = new PIXI.Graphics();
-  for (let k = 0; k < 26; k++) {
-    const l = lumps[Math.floor(rnd() * lumps.length)];
-    const a = rnd() * Math.PI * 2, d = l.r * (1 + rnd() * 0.9);
-    dust.beginFill(0xf6f9ff, 0.5 + 0.4 * rnd());
-    dust.drawCircle(l.x + Math.cos(a) * d, l.y + Math.sin(a) * d * 0.7, s * (0.012 + 0.02 * rnd()));
-    dust.endFill();
-  }
-  soft(dust, s * 0.008);
-}
-
-/** Мягкий край слою: размытие по его размеру. */
-function softLayer(root, g, px) {
-  const f = new PIXI.BlurFilter(px, 3);
-  f.padding = px * 3;
-  g.filters = [f];
-  return root.addChild(g);
-}
-
-/** Снежная крупа вокруг точек `around` (x, y, r): гуще у края. */
-function grains(root, s, rnd, around, count, spread = 0.9, sq = 0.7) {
-  const g = new PIXI.Graphics();
-  for (let k = 0; k < count; k++) {
-    const l = around[Math.floor(rnd() * around.length)];
-    const a = rnd() * Math.PI * 2, d = l.r * (1 + rnd() * spread);
-    g.beginFill(0xf6f9ff, 0.45 + 0.45 * rnd());
-    g.drawCircle(l.x + Math.cos(a) * d, l.y + Math.sin(a) * d * sq, s * (0.01 + 0.018 * rnd()));
-    g.endFill();
-  }
-  softLayer(root, g, s * 0.008);
-}
-
-/** Слои намёта: тень с подветренной стороны, тело, блик — по фигуре `shape`. */
-function layered(root, s, shape, { shadow = 0.5, lift = 1 } = {}) {
-  const sh = new PIXI.Graphics();
-  shape(sh, s * 0.07 * lift, s * 0.08 * lift, 1.05, 0x3c4e6e, shadow);
-  softLayer(root, sh, s * 0.08);
-  const body = new PIXI.Graphics();
-  shape(body, 0, 0, 1.15, 0xe8eef8, 0.55);
-  shape(body, 0, 0, 0.95, 0xf4f8ff, 0.9);
-  softLayer(root, body, s * 0.05);
-  const light = new PIXI.Graphics();
-  shape(light, -s * 0.05, -s * 0.05, 0.55, 0xffffff, 0.8);
-  softLayer(root, light, s * 0.06);
-}
-
-/** Холмик: один круглый бугор, повыше — тень длиннее. */
-function mound(root, s, rnd) {
-  const r = s * (0.3 + 0.08 * rnd()), sq = 0.8 + 0.15 * rnd();
-  const pts = blob(0, 0, r, rnd, sq, 40);
-  layered(root, s, (g, dx, dy, grow, color, alpha) => {
-    g.beginFill(color, alpha);
-    g.drawPolygon(pts.map((v, i) => (i % 2 ? v * grow + dy : v * grow + dx)));
-    g.endFill();
-  }, { shadow: 0.55, lift: 1.3 });
-  grains(root, s, rnd, [{ x: 0, y: 0, r }], 18, 0.7, sq);
-}
-
-/**
- * Намёт по ветру: длинная узкая гряда вдоль оси x, с острыми концами и
- * рябью поперёк — ветер вылизывает снег полосами.
- */
-function streak(root, s, rnd) {
-  const len = s * (0.62 + 0.2 * rnd()), wide = s * (0.15 + 0.06 * rnd());
-  const bend = (rnd() - 0.5) * s * 0.25;
-  const n = 28;
-  const ridge = (grow, dx, dy) => {
-    const top = [], low = [];
-    for (let i = 0; i <= n; i++) {
-      const t = i / n, x = -len + 2 * len * t;
-      // Толще с наветренной трети, к концам сходит на нет.
-      const w = wide * grow * Math.pow(Math.sin(Math.PI * t), 0.7) * (1.1 - 0.35 * t) * (1 + 0.15 * Math.sin(t * 17 + rnd()));
-      const y = bend * Math.sin(Math.PI * t);
-      top.push(x + dx, y - w + dy);
-      low.unshift(x + dx, y + w * 0.8 + dy);
-    }
-    return top.concat(low);
-  };
-  layered(root, s, (g, dx, dy, grow, color, alpha) => {
-    g.beginFill(color, alpha);
-    g.drawPolygon(ridge(grow, dx * 0.6, dy * 1.2));
-    g.endFill();
-  }, { shadow: 0.42, lift: 0.7 });
-  // Рябь: короткие светлые и тёмные чёрточки поперёк гряды.
-  const ripple = new PIXI.Graphics();
-  const waves = 3 + Math.floor(rnd() * 2);
-  for (let k = 0; k < waves; k++) {
-    const t = 0.25 + 0.5 * (k / (waves - 1)) + (rnd() - 0.5) * 0.08, x = -len + 2 * len * t;
-    const y = bend * Math.sin(Math.PI * t), h = wide * 0.7 * Math.sin(Math.PI * t);
-    ripple.lineStyle(s * 0.02, 0xb9c7dc, 0.22);
-    ripple.moveTo(x, y - h).quadraticCurveTo(x + s * 0.05, y, x, y + h * 0.7);
-  }
-  softLayer(root, ripple, s * 0.015);
-  grains(root, s, rnd, [{ x: len * 0.6, y: bend * 0.5, r: wide }, { x: len * 0.9, y: 0, r: wide * 0.6 }], 16, 1.6, 0.5);
-}
-
-/** Серп: снег намело рогами по ветру — выпуклой стороной к нему. */
-function crescent(root, s, rnd) {
-  const r = s * (0.36 + 0.06 * rnd()), cut = r * (0.55 + 0.15 * rnd());
-  const n = 36;
-  const horn = (grow, dx, dy) => {
-    const pts = [];
-    // Наружная дуга (наветренная, слева) и внутренняя — сдвинутая вправо.
-    for (let i = 0; i <= n; i++) {
-      const a = Math.PI * 0.5 + Math.PI * (i / n);
-      pts.push(Math.cos(a) * r * grow * 0.95 + dx, Math.sin(a) * r * grow + dy);
-    }
-    for (let i = n; i >= 0; i--) {
-      const a = Math.PI * 0.5 + Math.PI * (i / n);
-      pts.push(Math.cos(a) * cut * grow * 0.7 + r * 0.32 + dx, Math.sin(a) * r * 0.74 * grow + dy);
-    }
-    return pts;
-  };
-  layered(root, s, (g, dx, dy, grow, color, alpha) => {
-    g.beginFill(color, alpha);
-    g.drawPolygon(horn(grow, dx, dy));
-    g.endFill();
-  }, { shadow: 0.5, lift: 1 });
-  grains(root, s, rnd, [{ x: r * 0.35, y: -r * 0.8, r: r * 0.2 }, { x: r * 0.35, y: r * 0.8, r: r * 0.2 }], 14, 1.2, 1);
-}
-
-/** Горсть комков: снег слетел с ветки — мелкие кучки врозь, у каждой своя тень. */
-function clumps(root, s, rnd) {
-  const lumps = [];
-  const n = 5 + Math.floor(rnd() * 4);
-  for (let k = 0; k < n; k++) {
-    const a = rnd() * Math.PI * 2, d = s * 0.38 * Math.sqrt(rnd());
-    lumps.push({ x: Math.cos(a) * d, y: Math.sin(a) * d * 0.8, r: s * (0.05 + 0.07 * rnd()) });
-  }
-  layered(root, s, (g, dx, dy, grow, color, alpha) => {
-    g.beginFill(color, alpha);
-    for (const l of lumps) g.drawPolygon(blob(l.x + dx * 0.5, l.y + dy * 0.5, l.r * grow, rnd, 0.85, 20));
-    g.endFill();
-  }, { shadow: 0.45, lift: 0.5 });
-  grains(root, s, rnd, lumps, 24, 1.3, 0.85);
-}
-
-/** Пороша: тонкий налёт без высоты — пятно сквозит, тени почти нет, крупы много. */
-function dusting(root, s, rnd) {
-  const lumps = [];
-  for (let k = 0; k < 4; k++) lumps.push({ x: (rnd() - 0.5) * s * 0.5, y: (rnd() - 0.5) * s * 0.35, r: s * (0.16 + 0.1 * rnd()) });
-  const film = new PIXI.Graphics();
-  film.beginFill(0xeef3fb, 0.32);
-  for (const l of lumps) film.drawPolygon(blob(l.x, l.y, l.r, rnd, 0.7, 30));
-  film.endFill();
-  softLayer(root, film, s * 0.07);
-  grains(root, s, rnd, lumps, 60, 1.0, 0.7);
-}
-
-/**
- * Виды сугробов: как рисовать, сколько текстур, как часто (в обычный снег и в
- * метель), размер в клетках, ложится ли по ветру.
- */
-const KINDS = [
-  { draw: drift, n: 4, weight: [30, 26], size: [0.3, 0.75], along: false },
-  { draw: mound, n: 3, weight: [18, 14], size: [0.25, 0.55], along: false },
-  { draw: streak, n: 3, weight: [10, 20], size: [0.6, 1.15], along: true },
-  { draw: crescent, n: 2, weight: [8, 12], size: [0.4, 0.8], along: true },
-  { draw: clumps, n: 3, weight: [16, 8], size: [0.35, 0.7], along: false },
-  { draw: dusting, n: 2, weight: [18, 20], size: [0.55, 1.1], along: false }
-];
-
-function texturesReady() {
-  if (textures && !textures[0].tex.destroyed) return;
-  let seed = 7;
-  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-  textures = KINDS.flatMap((kind) => Array.from({ length: kind.n }, () => ({ kind, tex: bake((g, s) => kind.draw(g, s, rnd), 64) })));
-}
-
-/** Все виды сугробов рядом — посмотреть: `api.driftSheet()` в консоли даёт картинку. */
-export function driftSheet() {
-  texturesReady();
-  const sheet = new PIXI.Container();
-  textures.forEach((t, i) => {
-    const sp = new PIXI.Sprite(t.tex);
-    sp.position.set((i % 6) * 140 + 70, Math.floor(i / 6) * 140 + 70);
-    sp.anchor.set(0.5);
-    sheet.addChild(sp);
-  });
-  return sheet;
-}
-
-/** Какой сугроб: по весам вида, в метель — свои веса. */
-function pickTexture(power) {
-  const i = power > 1.5 ? 1 : 0;
-  const total = KINDS.reduce((sum, k) => sum + k.weight[i], 0);
-  let r = Math.random() * total;
-  const kind = KINDS.find((k) => (r -= k.weight[i]) < 0) ?? KINDS[0];
-  const own = textures.filter((t) => t.kind === kind);
-  return own[Math.floor(Math.random() * own.length)];
-}
-
-function spawnDrift(view, grid, cover, power) {
-  const r = canvas.dimensions.sceneRect;
-  const upper = upperFloor();
-  for (let tries = 0; tries < 6; tries++) {
-    const x = view.l + Math.random() * (view.r - view.l);
-    const y = view.t + Math.random() * (view.b - view.t);
-    if (!r.contains(x, y)) continue;
-    if (surfaceAt(x, y) || covered(x, y, cover)) continue;
-    if (upper && !upper.containsCanvasPoint({ x, y }, 0.5)) continue;
-    const { kind, tex } = pickTexture(power);
-    const s = new PIXI.Sprite(tex);
-    s.anchor.set(0.5);
-    s.position.set(x, y);
-    // Намёт и серп — по ветру; бугры — как легли, но тоже больше вдоль него.
-    s.rotation = kind.along ? wind + (Math.random() - 0.5) * 0.35 : wind + (Math.random() - 0.5) * 1.6;
-    if (Math.random() < 0.5 && !kind.along) s.scale.y = -1;
-    s.tint = Math.random() < 0.5 ? 0xffffff : 0xeef3ff;
-    s.alpha = 0;
-    drifts.addChild(s);
-    const [lo, hi] = kind.size;
-    const size = (grid * (lo + Math.random() * (hi - lo))) / 64;
-    // Пороша ложится и сходит быстрее, намёт держится дольше.
-    const pace = kind.draw === dusting ? 0.7 : kind.along ? 1.3 : 1;
-    heaps.push({ s, size, flip: s.scale.y < 0 ? -1 : 1, age: 0, grow: (1.5 + Math.random()) * pace, hold: (3 + Math.random() * 4) * pace, melt: (2 + Math.random() * 1.5) * pace });
-    return;
-  }
-}
-
-function stepDrifts(dt, power) {
-  const grid = canvas.grid.size;
-  const view = viewRect();
-  const cells = ((view.r - view.l) * (view.b - view.t)) / (grid * grid);
-  const want = DRIFT_RATE * power * weatherPower() * opt("strength") * (cells / 100) * dt;
-  // Дробная часть — с вероятностью: на маленьком экране сугроб раз в несколько секунд.
-  let n = Math.floor(want) + (Math.random() < want % 1 ? 1 : 0);
-  const cover = n ? covers() : null;
-  while (n-- > 0 && heaps.length < DRIFT_CAP) spawnDrift(view, grid, cover, power);
-  for (let k = heaps.length - 1; k >= 0; k--) {
-    const h = heaps[k];
-    h.age += dt;
-    const end = h.grow + h.hold + h.melt;
-    if (h.age >= end) {
-      h.s.destroy();
-      heaps.splice(k, 1);
-      continue;
-    }
-    // Наметает: растёт из пятнышка. Тает: оседает и бледнеет.
-    const g = Math.min(1, h.age / h.grow);
-    const m = Math.max(0, (h.age - h.grow - h.hold) / h.melt);
-    const k1 = h.size * (0.35 + 0.65 * Math.sqrt(g)) * (1 - 0.25 * m);
-    h.s.scale.set(k1, h.flip * k1 * (1 - 0.15 * m));
-    h.s.alpha = 0.92 * Math.min(1, g * 1.6) * (1 - m * m);
-  }
-}
-
-function viewRect() {
-  const { width, height } = canvas.app.renderer.screen;
-  const m = canvas.stage.worldTransform;
-  const a = m.applyInverse(new PIXI.Point(0, 0));
-  const b = m.applyInverse(new PIXI.Point(width, height));
-  return { l: a.x, t: a.y, r: b.x, b: b.y };
-}
+  // Скалы: на стене и у кромки снега нет, у подножия он копится валом.
+  float bank = heap(at);
+  vec2 rise = vec2(heap(at + vec2(0.22, 0)) - heap(at - vec2(0.22, 0)), heap(at + vec2(0, 0.22)) - heap(at - vec2(0, 0.22))) / 0.44;
+  // Вал не лента: где по колено, где пусто.
+  float full = 0.42 * smoothstep(0.25, 0.75, noise(q * 0.42 + 200.0)) * min(uAmount, 1.1);
+  float lift = full * bank - 0.75 * place(at).g - 0.45 * bare;
+  d.x += lift;
+  d.yz = d.yz * (1.0 - 0.4 * bank) + W * rise * 0.5 * full;
+  if (d.x < -0.3) discard;
+  // Крупа: по краю снег рвётся на комочки, вокруг ложится порошей.
+  float near = smoothstep(0.07, 0.025, px);
+  float fine = mix(0.5, 0.5 * (noise(mat2(0.95, 0.31, -0.31, 0.95) * p * 19.0) + noise(r * 23.0 + 8.0)), near);
+  // Рваный только край: в глубине сугроба тот же шум протыкал бы дырочки.
+  float edge = d.x + ((fine - 0.5) * 0.045 + (mid - 0.5) * 0.06) * smoothstep(0.07, 0.01, d.x);
+  float body = smoothstep(-0.03, 0.085, edge);
+  float close = smoothstep(-0.15, 0.015, d.x + (mid - 0.5) * 0.08);
+  float many = close * close * 0.85;
+  float seen = max(grains(p * 13.0, many, px * 6.5), max(grains(r * 21.0 + 4.0, many, px * 10.5), grains(r * 8.0 + 11.0, many * 0.5, px * 4.0)));
+  float dust = max(0.85 * mix(many * 0.35, seen, near), 0.30 * close * close * close * smoothstep(0.3, 0.75, mid));
+  // Рельеф: круто у края, полого сверху; по глубокому — рябь поперёк ветра.
+  float deep = max(d.x, 0.0);
+  vec2 g = d.yz * 4.0 * exp(-deep * 6.0);
+  float wave = (noise(q * vec2(0.9, 0.5) + 9.0) - 0.5) * 9.0 + q.x * 13.0 + q.y * 1.5;
+  float rip = smoothstep(0.05, 0.16, d.x) * smoothstep(0.45, 0.7, noise(q * 0.5 + 23.0));
+  g += vec2(13.0, 1.5) * cos(wave) * 0.020 * rip * smoothstep(0.05, 0.02, px);
+  g += (vec2(noise(q * 7.0 + 1.0), noise(q * 7.0 + 40.0)) - 0.5) * 0.14;
+  vec3 N = normalize(vec3(-g * 0.55, 1.0));
+  float light = dot(N, normalize(vec3(L, 0.9)));
+  float sun = smoothstep(0.1, 0.98, light);
+  vec3 col = mix(vec3(0.665, 0.72, 0.80), vec3(0.915, 0.935, 0.965), sun);
+  col *= 0.965 + 0.05 * fine;
+  // Тень намёта на полу с подветренной от света стороны.
+  float under = body > 0.99 ? 0.0 : smoothstep(-0.02, 0.16, depth(q + L * 0.13, 3).x + lift) * (1.0 - body);
+  vec4 o = vec4(vec3(0.10, 0.14, 0.24) * 0.26 * under, 0.26 * under);
+  float a = max(body * 0.99, dust * (1.0 - body));
+  o = vec4(col * a, a) + o * (1.0 - a);
+  // Редкие искры на свету.
+  vec2 c = floor(p * 26.0);
+  float tw = hash(c);
+  vec2 sp = (c + 0.2 + 0.6 * vec2(hash(c + 1.3), hash(c + 7.9))) / 26.0;
+  o.rgb += body * sun * step(0.985, tw) * smoothstep(0.012, 0.0, length(p - sp)) * pow(0.5 + 0.5 * sin(uTime * (0.8 + tw * 2.0) + tw * 900.0), 6.0) * 0.5;
+  fragColor = o * uStrength * smoothstep(0.3, 0.7, m);
+}`;
 
 /* ------------------------------ Мокрый пол ------------------------------ */
 
-const WET_FRAG = `
-#ifdef GL_FRAGMENT_PRECISION_HIGH
+const WET_FRAG = `#version 300 es
 precision highp float;
-#else
-precision mediump float;
-#endif
-varying vec2 vPos;
+in vec2 vPos;
+out vec4 fragColor;
 uniform sampler2D uMask;
 uniform vec4 uBounds;
 uniform float uTime, uGrid, uStrength, uHeavy;
@@ -497,7 +570,9 @@ vec4 over(vec4 dst, vec3 c, float a) { return vec4(c * a, a) + dst * (1.0 - a); 
 // камне, и на светлом песке. Было — прибавка в десятые доли яркости, на тёмном
 // камне незаметная.
 void main() {
-  float m = texture2D(uMask, (vPos - uBounds.xy) / uBounds.zw).r;
+  vec2 at = texture(uMask, (vPos - uBounds.xy) / uBounds.zw).rg;
+  // На отвесной скале вода не стоит.
+  float m = at.r * (1.0 - at.g);
   if (m < 0.02) discard;
   vec2 p = vPos / uGrid;
   float t = uTime;
@@ -535,35 +610,37 @@ void main() {
   float sh = hash(sc + floor(t * 4.0 * uHeavy));
   vec2 sp = (sc + vec2(hash(sc + 1.1), hash(sc + 2.9))) / 6.0;
   o.rgb += refl * smoothstep(0.035, 0.0, length(p - sp)) * step(0.9, sh) * 0.3 * damp;
-  gl_FragColor = o * min(uStrength, max(1.0, 1.0 / max(o.a, 0.001))) * m;
+  fragColor = o * min(uStrength, max(1.0, 1.0 / max(o.a, 0.001))) * m;
 }`;
 
-function wetFloor(heavy) {
+/** Положить слой на всю сцену: `sortLayer` и `sort` — место среди тайлов этажа. */
+function lay(frag, sortLayer, sort, look) {
   const r = canvas.dimensions.sceneRect;
-  const mask = paintMask(blankMask(r), r);
+  const snow = frag === SNOW_FRAG, mask = paintMask(blankMask(r), r);
   const verts = new Float32Array([r.left, r.top, r.right, r.top, r.right, r.bottom, r.left, r.bottom]);
   const geometry = new PIXI.Geometry().addAttribute("aVertexPosition", verts, 2).addIndex(new Uint16Array([0, 1, 2, 0, 2, 3]));
-  const shader = PIXI.Shader.from(VERT, WET_FRAG, {
+  const mesh = new PIXI.Mesh(geometry, PIXI.Shader.from(VERT300, frag, {
     uMask: mask, uBounds: new Float32Array([r.x, r.y, r.width, r.height]),
-    uTime: wetTime, uGrid: canvas.grid.size, uHeavy: heavy,
-    uStrength: opt("strength")
-  });
-  const mesh = new PIXI.Mesh(geometry, shader);
-  mesh.name = `${MODULE_ID}.wet`;
+    uTime: clock(), uGrid: canvas.grid.size, uStrength: 0, uAmount: 0, ...look
+  }));
+  mesh.name = `${MODULE_ID}.${snow ? "snow" : "wet"}`;
   mesh.eventMode = "none";
   mesh.elevation = floorHere();
-  mesh.sortLayer = 1;
-  mesh.sort = -1;
+  mesh.sortLayer = sortLayer;
+  mesh.sort = sort;
+  // Шейдер собирается в фоне, до готовности слой не рисуется (см. tick).
+  mesh.visible = false;
   canvas.primary.addChild(mesh);
-  return { mesh, mask };
+  return { mesh, mask, frag };
 }
 
-/** Эффекты, на которых луж не бывает. */
+/** Эффекты, на которых не бывает ни луж, ни снега. */
 const DRY = ["water", "waterfall", "fountain", "lava", "swamp", "fire", "rift"];
 
 /** Залить области одним цветом. */
-function fill(root, regions, color) {
+function fill(root, regions, color, blend = PIXI.BLEND_MODES.NORMAL) {
   const g = root.addChild(new PIXI.Graphics());
+  g.blendMode = blend;
   g.beginFill(color, 1);
   for (const reg of regions) {
     const tri = reg.triangulation;
@@ -585,34 +662,44 @@ function blankMask(r) {
   return PIXI.RenderTexture.create({ width: side(r.width), height: side(r.height), scaleMode: PIXI.SCALE_MODES.LINEAR });
 }
 
-/** Белое — куда падает дождь; крыши, потолки и вода, лава, болото этого этажа — чёрные. */
-function paintMask(rt, r) {
-  const root = new PIXI.Container();
-  const sx = rt.width / r.width, sy = rt.height / r.height;
+/** Корень рисунка маски: внутри него — координаты сцены. */
+function maskRoot(rt, r) {
+  const root = new PIXI.Container(), sx = rt.width / r.width, sy = rt.height / r.height;
   root.scale.set(sx, sy);
   root.position.set(-r.x * sx, -r.y * sy);
+  return root;
+}
+
+/** Красный — куда падает снег или дождь; крыши, потолки и вода, лава, болото этого этажа — чёрные. Зелёный и синий — скалы и валы. */
+function paintMask(rt, r) {
+  const root = maskRoot(rt, r);
   const upper = upperFloor(), cover = covers();
   if (upper) {
-    // Верхний этаж мокнет только там, где есть его пол: белым — непрозрачное картинки.
+    // Верхний этаж мокнет только там, где есть его пол: красным — непрозрачное картинки.
     const sp = root.addChild(new PIXI.Sprite(upper.texture));
     sp.anchor.copyFrom(upper.anchor);
     sp.position.copyFrom(upper.position);
     sp.scale.copyFrom(upper.scale);
     sp.rotation = upper.rotation;
-    const white = new PIXI.ColorMatrixFilter();
-    white.matrix = [0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
-    sp.filters = [white];
+    const red = new PIXI.ColorMatrixFilter();
+    red.matrix = [0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0];
+    sp.filters = [red];
   } else if (cover.floors.length) {
-    fill(root, cover.floors, 0xffffff);
+    fill(root, cover.floors, 0xff0000);
   } else {
     const sky = root.addChild(new PIXI.Graphics());
-    sky.beginFill(0xffffff, 1).drawRect(r.x, r.y, r.width, r.height).endFill();
+    sky.beginFill(0xff0000, 1).drawRect(r.x, r.y, r.width, r.height).endFill();
   }
   // Мост над водой мокнет, как пол; крыши — последними: под ними сухо всё.
-  const level = canvas.level?.id;
-  const here = canvas.scene.regions.filter((reg) => !level || reg.includedInLevel(level));
+  const here = regionsHere(), bridges = here.filter((reg) => hasEffect(reg, [CUT])), list = landsOf(here);
   fill(root, here.filter((reg) => hasEffect(reg, DRY)), 0x000000);
-  fill(root, here.filter((reg) => hasEffect(reg, [CUT])), 0xffffff);
+  paintAbyss(root, list, 0x000000);
+  fill(root, bridges, 0xff0000);
+  const cell = canvas.grid.size * root.scale.x;
+  paintCliffs(root, cell, steep(list));
+  flatten(root, list.filter((land) => land.relief === "slope").map((land) => land.region));
+  paintLedges(root, cell, list);
+  flatten(root, bridges);
   // Место, размер и поворот — из документа тайла, не из меша: в хуке
   // `updateScene` (Мастер включил дождь) меш стоит ещё в своих координатах
   // (середина — в половине размера), и лужи выходили в домах.
@@ -648,19 +735,22 @@ function paintMask(rt, r) {
 /* ------------------------------ Кадр ------------------------------ */
 
 function tick() {
-  const dt = Math.min(canvas.app.ticker.deltaMS / 1000, 0.1);
-  const w = canvas.scene?.weather ?? "";
-  // Издали Boundless рисует крыши прямо в карте, под погодой: лужи и сугробы легли бы на них.
-  const shown = !boundlessRoofsBaked();
-  if (drifts && !drifts.destroyed) drifts.visible = shown;
-  if (sheen && !sheen.mesh.destroyed) sheen.mesh.visible = shown;
-  if (!shown) return;
-  if (drifts && !drifts.destroyed) stepDrifts(dt, SNOW[w] ?? 0);
-  if (sheen && !sheen.mesh.destroyed) {
-    const u = sheen.mesh.shader.uniforms;
-    u.uTime = wetTime = (wetTime + dt) % 3600;
-    u.uStrength = opt("strength") * weatherPower();
+  const { mesh, frag } = ground ?? {};
+  if (!mesh || mesh.destroyed) return;
+  // Издали Boundless рисует крыши прямо в карте, под погодой: лужи и снег легли бы на них.
+  mesh.visible = built(VERT300, frag) && !boundlessRoofsBaked();
+  if (!mesh.visible) return;
+  const u = mesh.shader.uniforms, power = opt("strength") * weatherPower();
+  u.uTime = clock();
+  if (frag === WET_FRAG) {
+    u.uStrength = power;
+    return;
   }
+  const dt = Math.min(canvas.app.ticker.deltaMS / 1000, 0.1);
+  const want = Math.min(2.5, u.uHeavy * power), step = dt / SNOWFALL;
+  laid = laid === null ? want : laid + Math.max(-step, Math.min(step, want - laid));
+  u.uAmount = laid;
+  u.uStrength = Math.min(1, u.uAmount * 6);
 }
 
 /* ------------------------------ Настройки ------------------------------ */
@@ -671,11 +761,18 @@ export function registerWeather() {
     scope: "client", config: true, type: Boolean, default: true,
     onChange: () => rebuildWeather()
   });
-  Hooks.on("canvasReady", () => rebuildWeather());
-  Hooks.on("canvasTearDown", () => clearWeather());
-  // Крыши и вода — маска мокрого пола; перерисовать её на месте, только если идёт дождь.
-  const again = foundry.utils.debounce(() => {
-    if (sheen && canvas.ready) paintMask(sheen.mask, canvas.dimensions.sceneRect);
+  Hooks.on("canvasReady", () => {
+    drawGuide();
+    rebuildWeather();
+  });
+  Hooks.on("canvasTearDown", () => {
+    clearWeather();
+    dropGuide();
+  });
+  // Крыши и вода — маска слоя; перерисовать её на месте, только если идёт снег или дождь.
+  const again = repaint = foundry.utils.debounce(() => {
+    if (!canvas.ready) return;
+    if (ground) paintMask(ground.mask, canvas.dimensions.sceneRect);
   }, 300);
   for (const hook of ["createTile", "updateTile", "deleteTile"]) {
     Hooks.on(hook, (doc, changes) => {
@@ -686,7 +783,20 @@ export function registerWeather() {
   Hooks.on("drawTile", (tile) => {
     if (canvas.ready && tile.document?.parent === canvas.scene && tile.document.restrictions?.weather) again();
   });
-  watchEffects([...DRY, CUT], again);
+  // Скалы — это стены; двери щёлкают часто, но скал не меняют.
+  const EDGE = ["c", "move", "sight", "light", "door", "levels"];
+  for (const hook of ["createWall", "updateWall", "deleteWall"]) {
+    Hooks.on(hook, (doc, changes) => {
+      if (doc.parent === canvas.scene && (hook !== "updateWall" || EDGE.some((k) => k in changes))) again();
+    });
+  }
+  watchEffects([...DRY, HEIGHT, CUT], () => {
+    drawGuide();
+    again();
+  });
+  Hooks.on("updateRegionBehavior", (b, { system = {} }) => {
+    if (b.type === FX_TYPE && b.parent?.parent === canvas.scene && ("relief" in system || "rise" in system)) again();
+  });
   onBoundlessRoof(again);
   const holds = (b) => b.type === SURFACE || b.type === NO_WEATHER;
   const surface = (region) => { if (region.parent === canvas.scene && region.behaviors.some(holds)) again(); };
@@ -695,10 +805,4 @@ export function registerWeather() {
   for (const hook of ["createRegionBehavior", "updateRegionBehavior", "deleteRegionBehavior"]) {
     Hooks.on(hook, (b) => { if (holds(b) && b.parent?.parent === canvas.scene) again(); });
   }
-}
-
-/** Видеокарта сбросилась: запечённые картинки сугробов пусты, рисовать заново. */
-export function forgetDrifts() {
-  for (const t of textures ?? []) t.tex.destroy(true);
-  textures = null;
 }

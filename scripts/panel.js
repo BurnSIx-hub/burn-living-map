@@ -11,7 +11,7 @@
 // и живой предпросмотр (main.js ловит `renderWildCanvasPanel`) работают как
 // раньше: закрыл без сохранения — вернулось как было (`closeWildCanvasPanel`).
 
-import { effectsOf, FX_TYPE } from "./fx.js";
+import { effectsOf, FX_TYPE, HEIGHT } from "./fx.js";
 
 const MODULE_ID = "burn-living-map";
 const PANEL_ID = `${MODULE_ID}-panel`;
@@ -22,7 +22,7 @@ const esc = (s) => foundry.utils.escapeHTML(String(s ?? ""));
 /** Ключи настроек окна в порядке регистрации. */
 const keys = [];
 
-/** Карточки эффектов: ползунки мира по группам. Вырез — без ползунков. */
+/** Карточки эффектов: ползунки мира по группам. Высота и вырез — без ползунков. */
 const CARDS = [
   { id: "water", hint: "BLM.Panel.WaterHint", groups: { Surface: ["ripple", "foam", "caustic", "glint"], Fish: ["fish", "fishKind"] } },
   { id: "waterfall", hint: "BLM.Panel.WaterfallHint", groups: { Streams: ["streaks", "spray"] } },
@@ -33,6 +33,7 @@ const CARDS = [
   { id: "fire", hint: "BLM.Effect.FireHint", groups: { Flame: ["flame", "haze", "fireSparks", "hearth", "spread"], Smoke: ["smoke", "wind"] } },
   { id: "neon", hint: "BLM.Panel.DrawHint", groups: { Glow: ["pulses", "seams", "neonColor"] } },
   { id: "rift", hint: "BLM.Effect.RiftHint", groups: { Rift: ["riftGlow", "riftCracks", "riftMotes", "riftColor"] } },
+  { id: HEIGHT, hint: "BLM.Effect.HeightHint", groups: {} },
   { id: "cut", hint: "BLM.Effect.CutHint", groups: {} }
 ];
 
@@ -70,6 +71,8 @@ export async function openPanel() {
 
 /** Эффект, который ляжет на следующую нарисованную этим игроком область. */
 let drawing = null;
+/** Ждём ли свою область «Высота»: ей откроется окно. Здесь, а не в `options`: те уходят всем вкладкам. */
+let asking = false;
 
 /**
  * Нарисована ли область нашим инструментом: один многоугольник без чужих пометок. Области
@@ -86,7 +89,15 @@ Hooks.on("preCreateRegion", (doc, data, options, userId) => {
   drawing = null;
   const name = loc(`BLM.Effect.${effect}`);
   doc.updateSource({ name, behaviors: [...doc._source.behaviors, { type: FX_TYPE, name, system: { effect } }] });
-  foundry.applications.instances.get(PANEL_ID)?.maximize();
+  // Высоте нужно число: вместо этого окна откроется окно самой области.
+  if (effect === HEIGHT) asking = true;
+  else foundry.applications.instances.get(PANEL_ID)?.maximize();
+});
+
+Hooks.on("createRegion", (doc, options, userId) => {
+  if (!asking || userId !== game.user.id) return;
+  asking = false;
+  doc.behaviors.find((b) => b.type === FX_TYPE && b.system.effect === HEIGHT)?.sheet.render({ force: true });
 });
 
 // Передумал рисовать — ушёл с многоугольника областей: эффект ни к чему не прилипнет.

@@ -6,9 +6,9 @@
   --blm-line: color-mix(in srgb, currentColor 12%, transparent);
   --blm-fill: color-mix(in srgb, currentColor 5%, transparent);
   --blm-muted: color-mix(in srgb, currentColor 60%, transparent);
-  min-width: 640px;
-  min-height: 420px;
 }
+/* Свёрнутому окну — только заголовок: иначе оно закрывает карту, на которой рисуют. */
+#burn-living-map-panel:not(.minimizing, .minimized, .maximizing) { min-width: 640px; min-height: 420px; }
 
 #burn-living-map-panel .window-content {
   padding: 0;

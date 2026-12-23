@@ -90,8 +90,14 @@ Time, weather and clouds are saved to the scene, and the wind is shared by all s
 
 Snow and rain fall on their own (Foundry scene weather); the module adds what they leave on the floor:
 
-- **snow, blizzard** — snow drifts up here and there: a small drift, a round mound, a long streak along the wind, a crescent, a handful of clumps or a dusting; it grows, holds for a few seconds and melts. Streaks and crescents follow the scene's single wind; a blizzard brings more and bigger streaks;
+- **snow, blizzard** — snow drifts up here and there: heaped in lumps or drawn out in long streaks along the wind, with a dusting around. No two drifts are alike, and every scene has its own pattern and its own wind. Drifts slowly grow and recede; a blizzard brings more snow and stronger streaks. Snow does not cling to cliffs: the rock face stays bare, with a bank at its foot. The module knows cliffs by scene walls that block movement but let sight and light through;
 - **rain, downpour** — the floor gets wet: puddles faintly reflect the sky, raindrops make rings, small splashes on the wet ground.
+
+**Height.** The module finds cliffs by scene walls on its own. If there are no walls or it got one wrong, outline the top edge of the cliff, hill or pit with a region that has the "Height" effect: pick the "Height" card in the Wild Canvas window and press "Draw region". A window opens, and while it is open the cliff face is highlighted orange on the map and the snow bank blue.
+
+- **High ground or pit** — height in grid spaces: above zero is higher than the ground, below zero is a pit. The cliff face lies on the lower side and is as wide as the drop. Regions can sit side by side and on top of each other: terraces of the same height have no cliff between them, and a smaller region lies on top of a larger one.
+- **Gentle slope, no cliff** — for ramps and stairs: no cliff face inside. It also helps where the module took window bars for a cliff.
+- **Bottomless chasm** — no snow and no puddles.
 
 Nothing appears under roofs (tiles that block weather), under a ceiling (a region with a "Define Surface" behavior above the floor), in a region with a "Suppress Weather" behavior, in water, lava or swamp. Turn it off for yourself with the client setting "Weather on the ground".
 

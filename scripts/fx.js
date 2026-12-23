@@ -15,6 +15,8 @@ const MODULE_ID = "burn-living-map";
 export const FX_TYPE = `${MODULE_ID}.effect`;
 export const PLACE_TYPE = `${MODULE_ID}.place`;
 export const CUT = "cut";
+/** Высота места: ничего не рисует, но по ней ложится снег (weather.js). */
+export const HEIGHT = "height";
 const RIFT = "rift";
 
 /** Ползунки всех эффектов, каждый ключ один раз. */
@@ -23,6 +25,7 @@ export const LOOKS = [SPEED, ...Object.values(PARAMS).flat()].filter((l, i, all)
 /** Какие ползунки у какого эффекта: ключ → эффекты. */
 export const LOOK_EFFECTS = Object.fromEntries(LOOKS.map(({ key }) => [key,
   key === SPEED.key ? EFFECTS : Object.entries(PARAMS).filter(([, list]) => list.some((p) => p.key === key)).map(([e]) => e)]));
+LOOK_EFFECTS.relief = LOOK_EFFECTS.rise = [HEIGHT];
 
 /* ------------------------------ Типы поведений ------------------------------ */
 
@@ -33,7 +36,7 @@ class EffectBehaviorData extends foundry.data.regionBehaviors.RegionBehaviorType
       effect: new StringField({
         required: true, blank: false, initial: "water",
         label: "BLM.Effect.Label", hint: "BLM.Effect.Hint",
-        choices: () => Object.fromEntries([...EFFECTS, CUT].map((e) => [e, `BLM.Effect.${e}`]))
+        choices: () => Object.fromEntries([...EFFECTS, HEIGHT, CUT].map((e) => [e, `BLM.Effect.${e}`]))
       })
     };
     for (const { key, min = 0, max, step = 0.05, initial = 1, fixed, choices } of LOOKS) {
@@ -46,6 +49,12 @@ class EffectBehaviorData extends foundry.data.regionBehaviors.RegionBehaviorType
         ...(choices ? { choices: Object.fromEntries(choices.map((c, i) => [i, `BLM.Choice.${key}.${c}`])) } : {})
       });
     }
+    // Высота — форма самой области: общей настройки у неё нет.
+    schema.relief = new StringField({
+      required: true, blank: false, initial: "height", label: "BLM.Param.relief",
+      choices: Object.fromEntries(["height", "slope", "abyss"].map((c) => [c, `BLM.Choice.relief.${c}`]))
+    });
+    schema.rise = new NumberField({ required: true, nullable: false, min: -6, max: 6, step: 0.25, initial: 1.5, label: "BLM.Param.rise", hint: "BLM.Param.riseHint" });
     // Номер записи у звучащих эффектов или "off"; список строит окно (ambience.js).
     schema.sound = new StringField({ required: true, blank: false, initial: "0", label: "BLM.Sound.Label" });
     schema.volume = new NumberField({ required: true, nullable: false, min: 0, max: 2, step: 0.05, initial: 1, label: "BLM.Volume.Label", hint: "BLM.Volume.Hint" });

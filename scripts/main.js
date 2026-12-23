@@ -3,9 +3,9 @@ import { built, forgetBuilt } from "./compile.js";
 import { registerWind, rebuildWind } from "./wind.js";
 import { registerParticles, rebuildParticles, forgetParticles } from "./particles.js";
 import { registerAmbience, rebuildAmbience, soundField, sounding } from "./ambience.js";
-import { registerBehaviors, effectsOf, laidOn, migrateScene, onReveal, settleFlow, FX_TYPE, LOOKS, LOOK_EFFECTS, CUT } from "./fx.js";
+import { registerBehaviors, effectsOf, laidOn, migrateScene, onReveal, settleFlow, FX_TYPE, LOOKS, LOOK_EFFECTS, CUT, HEIGHT } from "./fx.js";
 import { rebuildClouds } from "./clouds.js";
-import { registerWeather, rebuildWeather, driftSheet, forgetDrifts } from "./weather.js";
+import { drawGuide, registerWeather, rebuildWeather, tryLand } from "./weather.js";
 import { registerRing, openRing, closeRing } from "./ring.js";
 import { registerBurrows, drawBurrows, clearBurrows, clearPits } from "./burrow.js";
 import { registerSteps, surfaceUnder } from "./steps.js";
@@ -150,7 +150,7 @@ Hooks.once("init", () => {
 
 Hooks.once("ready", () => {
   settleFlow().catch((err) => console.warn(`${MODULE_ID} | could not move the old flow settings to regions`, err));
-  game.modules.get(MODULE_ID).api = { rebuildMachines, rebuildHover, rebuildAfloat, rebuildMotion, motionStatus, rebuildScuppers, rebuildChimneys, rebuildSpeakers, speakerSource, rebuild, rebuildWind, rebuildParticles, rebuildWeather, rebuildBlaze, driftSheet, clearBurrows, surfaceUnder, status, sounding, EFFECTS, rift: riftApi, openRing, closeRing };
+  game.modules.get(MODULE_ID).api = { rebuildMachines, rebuildHover, rebuildAfloat, rebuildMotion, motionStatus, rebuildScuppers, rebuildChimneys, rebuildSpeakers, speakerSource, rebuild, rebuildWind, rebuildParticles, rebuildWeather, rebuildBlaze, clearBurrows, surfaceUnder, status, sounding, EFFECTS, rift: riftApi, openRing, closeRing };
   Hooks.callAll("hubRegisterTile", {
     moduleId: MODULE_ID,
     title: loc("Title"),
@@ -163,7 +163,7 @@ Hooks.once("ready", () => {
 
 /** Собрать заново всё, что модуль рисует. */
 function redraw() {
-  const all = [rebuild, rebuildWind, rebuildParticles, rebuildClouds, rebuildWeather, drawBurrows, rebuildBlaze, rebuildMachines, rebuildHover, rebuildAfloat, rebuildShadows, rebuildMotion, rebuildChimneys, () => rebuildScuppers(true), rebuildSpeakers, rebuildRoofs];
+  const all = [rebuild, rebuildWind, rebuildParticles, rebuildClouds, rebuildWeather, drawGuide, drawBurrows, rebuildBlaze, rebuildMachines, rebuildHover, rebuildAfloat, rebuildShadows, rebuildMotion, rebuildChimneys, () => rebuildScuppers(true), rebuildSpeakers, rebuildRoofs];
   for (const build of all) build();
 }
 
@@ -171,7 +171,6 @@ function redraw() {
 // памяти видеокарты (маски, запечённые тени, листья) остаётся пустым.
 Hooks.once("canvasReady", () => canvas.app.view.addEventListener("webglcontextrestored", () => setTimeout(() => {
   forgetBuilt();
-  forgetDrifts();
   forgetParticles();
   clearPits();
   redraw();
@@ -674,7 +673,7 @@ function tick() {
 
 // Окно поведения «Эффект Wild Canvas»: ползунки только выбранного эффекта, двигаешь — видно сразу.
 const HINTS = {
-  waterfall: "Effect.WaterfallHint", fountain: "Effect.FountainHint", fire: "Effect.FireHint", [RIFT]: "Effect.RiftHint", [CUT]: "Effect.CutHint",
+  waterfall: "Effect.WaterfallHint", fountain: "Effect.FountainHint", fire: "Effect.FireHint", [RIFT]: "Effect.RiftHint", [HEIGHT]: "Effect.HeightHint", [CUT]: "Effect.CutHint",
   water: "Effect.Hint", lava: "Effect.Hint", swamp: "Effect.Hint", fog: "Effect.Hint"
 };
 Hooks.on("renderRegionBehaviorConfig", (app, element) => {
@@ -706,19 +705,23 @@ Hooks.on("renderRegionBehaviorConfig", (app, element) => {
     input.removeAttribute("name");
     input.dataset.blmWorld = `system.${key}`;
   }
+  const relief = root.querySelector('[name="system.relief"]');
   const show = () => {
     const e = select.value;
     for (const [key, effects] of Object.entries(LOOK_EFFECTS)) {
       const g = groups.get(key);
       if (g) g.style.display = effects.includes(e) ? "" : "none";
     }
+    if (e === HEIGHT && groups.get("rise")) groups.get("rise").style.display = relief?.value === "height" ? "" : "none";
     if (hint) {
       hint.textContent = HINTS[e] ? loc(HINTS[e]) : "";
       hint.style.display = HINTS[e] ? "" : "none";
     }
   };
   select.addEventListener("change", show);
+  relief?.addEventListener("change", show);
   show();
+  heightField(app, root);
   soundField(app, root, select);
   const mine = (preview[app.document.uuid] ??= {});
   live(root, (name) => name.startsWith("system.") && LOOKS.some((l) => `system.${l.key}` === name), (key, value) => { mine[key] = value; });
@@ -728,7 +731,19 @@ Hooks.on("closeRegionBehaviorConfig", (app) => {
   if (app.document?.type !== FX_TYPE) return;
   delete preview[app.document.uuid];
   refreshLooks();
+  tryLand(app.document.uuid, null);
 });
+
+/** Высота в открытом окне: снег ложится по ней сразу, обрыв и вал подсвечены на карте. */
+function heightField(app, root) {
+  const id = app.document.uuid, field = (name) => root.querySelector(`[name="system.${name}"]`)?.value;
+  const show = () => tryLand(id, field("effect") === HEIGHT ? { region: app.document.parent, relief: field("relief"), rise: Number(field("rise")) } : null);
+  if (!root.dataset.blmHeight) {
+    root.dataset.blmHeight = "1";
+    for (const event of ["input", "change"]) root.addEventListener(event, show);
+  }
+  show();
+}
 
 // Окно настроек модуля: те же ползунки, видно сразу. Закрыл без сохранения — вернулось как было.
 Hooks.on("renderWildCanvasPanel", (app, element) => live(element, (name) => name.startsWith(`${MODULE_ID}.`), tryOn));
