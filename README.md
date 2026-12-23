@@ -90,7 +90,7 @@ Time, weather and clouds are saved to the scene, and the wind is shared by all s
 
 Snow and rain fall on their own (Foundry scene weather); the module adds what they leave on the floor:
 
-- **snow, blizzard** — snow drifts up here and there: heaped in lumps or drawn out in long streaks along the wind, with a dusting around. No two drifts are alike, and every scene has its own pattern and its own wind. Drifts slowly grow and recede; a blizzard brings more snow and stronger streaks. Snow does not cling to cliffs: the rock face stays bare, with a bank at its foot. The module knows cliffs by scene walls that block movement but let sight and light through;
+- **snow, blizzard** — snow drifts up here and there: heaped in lumps or drawn out in long streaks along the wind, with a dusting around. No two drifts are alike, and every scene has its own pattern and its own wind. Drifts grow slowly, and melt just as slowly once the snow is turned off; a blizzard brings more snow and stronger streaks. Snow does not cling to cliffs: the rock face stays bare, with a bank at its foot. The module knows cliffs by scene walls that block movement but let sight and light through;
 - **rain, downpour** — the floor gets wet: puddles faintly reflect the sky, raindrops make rings, small splashes on the wet ground.
 
 **Height.** The module finds cliffs by scene walls on its own. If there are no walls or it got one wrong, outline the top edge of the cliff, hill or pit with a region that has the "Height" effect: pick the "Height" card in the Wild Canvas window and press "Draw region". A window opens, and while it is open the cliff face is highlighted orange on the map and the snow bank blue.

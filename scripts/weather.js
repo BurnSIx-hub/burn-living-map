@@ -28,14 +28,18 @@ const GROUND = 640;
 const MASK_SCALE = 0.125;
 /** …но не больше стольких точек по стороне: в мире на 1000 клеток восьмая доля — это гигабайт. */
 const MASK_MAX = 4096;
-/** Обычный снег, что пошёл при игроке, ложится столько секунд; метель — вдвое дольше. */
+/** Обычный снег, что пошёл при игроке, ложится столько секунд и столько же тает; метель — примерно вдвое дольше. */
 const SNOWFALL = 12;
 
-/** Слой на полу: `{ mesh, mask, frag }` — снег или мокрый пол; один, погода у сцены одна. */
-let ground = null;
+/** Слои на полу: `{ mesh, frag }` — снег, мокрый пол или оба, пока под дождём тает снег. */
+const layers = [];
+/** Маска «куда падает», одна на все слои. */
+let mask = null;
 let ticking = false;
 /** Сколько намело (1 — обычный снег): меняется постепенно вслед за силой погоды. `null` — уже лежит. */
 let laid = null;
+/** Как сильно его тянет по ветру: меняется вслед за погодой, а пока снег тает — прежнее. */
+let gust = 1;
 /** Сцена прошлой сборки: пошёл ли снег при игроке или он пришёл на снежную. */
 let last = null;
 /** Перерисовать маску чуть погодя: ставит `registerWeather`. */
@@ -55,15 +59,17 @@ const upperFloor = () => (isUpper() ? floorPicture() : null);
 
 export function rebuildWeather() {
   clearWeather();
-  if (!canvas.ready || !canvas.primary || !on()) return;
+  if (!canvas.ready || !canvas.primary) return;
+  // Выключил у себя и включил снова — как заново пришёл на сцену.
+  if (!on()) return void (last = null);
   const w = canvas.scene?.weather ?? "";
-  // Пришёл на снежную сцену — снег уже лежит; включили при игроке — ложится с нуля.
-  if (!SNOW[w]) laid = 0;
-  else if (last !== canvas.scene.id) laid = null;
+  // Пришёл на снежную сцену — снег уже лежит; включили при игроке — ложится с нуля, сняли — тает.
+  if (last !== canvas.scene.id) laid = null;
+  if (!SNOW[w]) laid ??= 0;
   last = canvas.scene.id;
-  if (SNOW[w]) ground = lay(SNOW_FRAG, GROUND, 0, snowLook());
-  else if (RAIN[w]) ground = lay(WET_FRAG, 1, -1, { uHeavy: RAIN[w] });
-  if (!ground) return;
+  if (SNOW[w] || laid) lay(SNOW_FRAG, GROUND, 0, snowLook());
+  if (RAIN[w]) lay(WET_FRAG, 1, -1, { uHeavy: RAIN[w] });
+  if (!layers.length) return;
   canvas.primary.sortDirty = true;
   if (!ticking) {
     canvas.app.ticker.add(tick);
@@ -74,17 +80,16 @@ export function rebuildWeather() {
 function clearWeather() {
   if (ticking) canvas.app?.ticker.remove(tick);
   ticking = false;
-  if (!ground) return;
-  if (!ground.mesh.destroyed) ground.mesh.destroy();
-  ground.mask.destroy(true);
-  ground = null;
+  for (const { mesh } of layers.splice(0)) if (!mesh.destroyed) mesh.destroy();
+  mask?.destroy(true);
+  mask = null;
 }
 
 /** Ветер и рисунок снега у сцены свои и постоянные: от её id, чтобы у всех игроков одни. */
 function snowLook() {
   const n = [...(canvas.scene.id ?? "")].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 3600, 7);
   const a = (n / 1800) * Math.PI;
-  return { uWind: new Float32Array([Math.cos(a), Math.sin(a)]), uSeed: n / 20, uHeavy: SNOW[canvas.scene.weather] };
+  return { uWind: new Float32Array([Math.cos(a), Math.sin(a)]), uSeed: n / 20, uGust: gust };
 }
 
 /** Тайлы-крыши: Foundry не пускает под них погоду. Крыши ниже этого этажа его не накрывают. */
@@ -415,7 +420,7 @@ out vec4 fragColor;
 uniform sampler2D uMask;
 uniform vec4 uBounds;
 uniform vec2 uWind;
-uniform float uTime, uGrid, uStrength, uAmount, uHeavy, uSeed;
+uniform float uTime, uGrid, uStrength, uAmount, uGust, uSeed;
 float hash(vec2 p) { p = mod(p, 289.0); p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 // Дробная часть — вычитанием, а не fract: у границы ячейки они округляются по-разному,
 // и в снегу появлялись точки.
@@ -464,7 +469,7 @@ vec3 depth(vec2 q, int n) {
   vec2 s = q + 4.5 * (vec2(noise(q * 0.13 + 13.0), noise(q * 0.13 + 57.0)) - 0.5);
   s += 1.1 * (vec2(noise(s * 0.45 + 3.1), noise(s * 0.45 + 31.7)) - 0.5);
   vec2 along = vec2(0.6, 1.65);
-  float windy = smoothstep(0.42, 0.72, noise(q * 0.21 + 71.0) + 0.1 * (uHeavy - 1.0));
+  float windy = smoothstep(0.42, 0.72, noise(q * 0.21 + 71.0) + 0.1 * (uGust - 1.0));
   // Где комом, где намётом по ветру; то, чего здесь нет, не считаем.
   vec3 lump = vec3(0.0), streak = vec3(0.0);
   if (windy < 1.0) lump = hills(s * 1.05 + 11.0, n) * vec3(1.0, 1.05, 1.05);
@@ -616,14 +621,14 @@ void main() {
 /** Положить слой на всю сцену: `sortLayer` и `sort` — место среди тайлов этажа. */
 function lay(frag, sortLayer, sort, look) {
   const r = canvas.dimensions.sceneRect;
-  const snow = frag === SNOW_FRAG, mask = paintMask(blankMask(r), r);
+  mask ??= paintMask(blankMask(r), r);
   const verts = new Float32Array([r.left, r.top, r.right, r.top, r.right, r.bottom, r.left, r.bottom]);
   const geometry = new PIXI.Geometry().addAttribute("aVertexPosition", verts, 2).addIndex(new Uint16Array([0, 1, 2, 0, 2, 3]));
   const mesh = new PIXI.Mesh(geometry, PIXI.Shader.from(VERT300, frag, {
     uMask: mask, uBounds: new Float32Array([r.x, r.y, r.width, r.height]),
     uTime: clock(), uGrid: canvas.grid.size, uStrength: 0, uAmount: 0, ...look
   }));
-  mesh.name = `${MODULE_ID}.${snow ? "snow" : "wet"}`;
+  mesh.name = `${MODULE_ID}.${frag === SNOW_FRAG ? "snow" : "wet"}`;
   mesh.eventMode = "none";
   mesh.elevation = floorHere();
   mesh.sortLayer = sortLayer;
@@ -631,7 +636,7 @@ function lay(frag, sortLayer, sort, look) {
   // Шейдер собирается в фоне, до готовности слой не рисуется (см. tick).
   mesh.visible = false;
   canvas.primary.addChild(mesh);
-  return { mesh, mask, frag };
+  layers.push({ mesh, frag });
 }
 
 /** Эффекты, на которых не бывает ни луж, ни снега. */
@@ -735,22 +740,36 @@ function paintMask(rt, r) {
 /* ------------------------------ Кадр ------------------------------ */
 
 function tick() {
-  const { mesh, frag } = ground ?? {};
-  if (!mesh || mesh.destroyed) return;
   // Издали Boundless рисует крыши прямо в карте, под погодой: лужи и снег легли бы на них.
-  mesh.visible = built(VERT300, frag) && !boundlessRoofsBaked();
-  if (!mesh.visible) return;
-  const u = mesh.shader.uniforms, power = opt("strength") * weatherPower();
-  u.uTime = clock();
-  if (frag === WET_FRAG) {
-    u.uStrength = power;
-    return;
+  const baked = boundlessRoofsBaked(), power = opt("strength") * weatherPower();
+  for (const { mesh, frag } of [...layers]) {
+    if (mesh.destroyed) continue;
+    const ready = built(VERT300, frag), u = mesh.shader.uniforms;
+    mesh.visible = ready && !baked;
+    if (!ready) continue;
+    u.uTime = clock();
+    if (frag === WET_FRAG) {
+      u.uStrength = power;
+      continue;
+    }
+    const dt = Math.min(canvas.app.ticker.deltaMS / 1000, 0.1);
+    const snow = SNOW[canvas.scene.weather] ?? 0, step = dt / SNOWFALL;
+    const toward = (from, to) => from + Math.max(-step, Math.min(step, to - from));
+    if (snow) gust = laid ? toward(gust, snow) : snow;
+    const want = Math.min(2.5, snow * power);
+    laid = laid === null ? want : toward(laid, want);
+    u.uGust = gust;
+    u.uAmount = laid;
+    u.uStrength = Math.min(1, u.uAmount * 6);
+    // Снег сняли, и он дотаял.
+    if (!laid && !snow) melted();
   }
-  const dt = Math.min(canvas.app.ticker.deltaMS / 1000, 0.1);
-  const want = Math.min(2.5, u.uHeavy * power), step = dt / SNOWFALL;
-  laid = laid === null ? want : laid + Math.max(-step, Math.min(step, want - laid));
-  u.uAmount = laid;
-  u.uStrength = Math.min(1, u.uAmount * 6);
+}
+
+function melted() {
+  const i = layers.findIndex((layer) => layer.frag === SNOW_FRAG);
+  layers.splice(i, 1)[0].mesh.destroy();
+  if (!layers.length) clearWeather();
 }
 
 /* ------------------------------ Настройки ------------------------------ */
@@ -765,14 +784,16 @@ export function registerWeather() {
     drawGuide();
     rebuildWeather();
   });
-  Hooks.on("canvasTearDown", () => {
+  Hooks.on("canvasTearDown", (_canvas, { nextScene } = {}) => {
     clearWeather();
     dropGuide();
+    // Холст пустеет: вернётся на сцену — как пришёл заново.
+    if (!nextScene) last = null;
   });
-  // Крыши и вода — маска слоя; перерисовать её на месте, только если идёт снег или дождь.
+  // Крыши и вода — маска слоя; перерисовать её на месте, только если есть на чём.
   const again = repaint = foundry.utils.debounce(() => {
     if (!canvas.ready) return;
-    if (ground) paintMask(ground.mask, canvas.dimensions.sceneRect);
+    if (mask) paintMask(mask, canvas.dimensions.sceneRect);
   }, 300);
   for (const hook of ["createTile", "updateTile", "deleteTile"]) {
     Hooks.on(hook, (doc, changes) => {
