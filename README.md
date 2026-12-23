@@ -93,7 +93,7 @@ Snow and rain fall on their own (Foundry scene weather); the module adds what th
 - **snow, blizzard** — snow drifts up here and there: a small drift, a round mound, a long streak along the wind, a crescent, a handful of clumps or a dusting; it grows, holds for a few seconds and melts. Streaks and crescents follow the scene's single wind; a blizzard brings more and bigger streaks;
 - **rain, downpour** — the floor gets wet: puddles faintly reflect the sky, raindrops make rings, small splashes on the wet ground.
 
-Nothing appears under roofs (tiles that block weather), under a ceiling (a region with a "Define Surface" behavior above the floor), in water, lava or swamp. Turn it off for yourself with the client setting "Weather on the ground".
+Nothing appears under roofs (tiles that block weather), under a ceiling (a region with a "Define Surface" behavior above the floor), in a region with a "Suppress Weather" behavior, in water, lava or swamp. Turn it off for yourself with the client setting "Weather on the ground".
 
 ## Roofs
 

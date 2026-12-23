@@ -6,8 +6,8 @@
 //     ложатся по одному ветру сцены, в метель их больше;
 //   дождь (`rain`, `rainStorm`) — пол мокнет: слабые отражения неба в лужах,
 //     круги от капель и мелкие брызги.
-// Под крышами (тайлы, что не пускают погоду, и крыши Boundless), под потолком этажа и в воде,
-// лаве и болоте ничего нет.
+// Под крышами (тайлы, что не пускают погоду, и крыши Boundless), под потолком этажа, в областях
+// ядра «без погоды» и в воде, лаве и болоте ничего нет.
 // Рисует каждый игрок у себя; на полу, под токенами; свет Foundry ложится сверху.
 
 import { VERT } from "./shaders.js";
@@ -102,6 +102,8 @@ function meshRoofs() {
 }
 
 const SURFACE = "defineSurface";
+/** Поведение ядра «без погоды»: снег и дождь Foundry в такую область не идут. */
+const NO_WEATHER = "suppressWeather";
 const inBoundless = () => !!canvas.scene.flags?.boundless?.enabled;
 
 /**
@@ -133,8 +135,11 @@ function boundlessFloors() {
   return inBoundless() ? surfacesWhere((z) => z === floor) : [];
 }
 
+/** Области «без погоды»: действуют там же, где у ядра, — на видимом этаже, на любой высоте. */
+const sheltered = () => canvas.scene.regions.filter((region) => region.behaviors.some((b) => b.type === NO_WEATHER && b.viewed));
+
 /** Всё, что держит погоду над этим этажом, и его пол (пусто — пол везде). */
-const covers = () => ({ tiles: roofs(), meshes: meshRoofs(), regions: ceilings(), floors: boundlessFloors() });
+const covers = () => ({ tiles: roofs(), meshes: meshRoofs(), regions: [...ceilings(), ...sheltered()], floors: boundlessFloors() });
 
 function covered(x, y, { tiles, meshes, regions, floors }) {
   const p = { x, y };
@@ -683,11 +688,12 @@ export function registerWeather() {
   });
   watchEffects([...DRY, CUT], again);
   onBoundlessRoof(again);
-  const surface = (region) => { if (region.parent === canvas.scene && region.behaviors.some((b) => b.type === SURFACE)) again(); };
+  const holds = (b) => b.type === SURFACE || b.type === NO_WEATHER;
+  const surface = (region) => { if (region.parent === canvas.scene && region.behaviors.some(holds)) again(); };
   for (const hook of ["createRegion", "updateRegion", "deleteRegion"]) Hooks.on(hook, surface);
   onReveal(surface);
   for (const hook of ["createRegionBehavior", "updateRegionBehavior", "deleteRegionBehavior"]) {
-    Hooks.on(hook, (b) => { if (b.type === SURFACE && b.parent?.parent === canvas.scene) again(); });
+    Hooks.on(hook, (b) => { if (holds(b) && b.parent?.parent === canvas.scene) again(); });
   }
 }
 
