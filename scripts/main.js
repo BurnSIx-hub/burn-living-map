@@ -27,7 +27,11 @@ import { makeWildfire, lookWildfire, tickWildfire, wildfireFailed } from "./wild
 import { takeSettings, openPanel, WildCanvasPanel } from "./panel.js";
 import { simTime, once, STEP } from "./clock.js";
 import { opt, takeOff, tryOn, watchSettings } from "./settings.js";
-import { floorPicture, isUpper, onScreen, registerResize } from "./tiles.js";
+import { floorUniforms } from "./floor.js";
+import { registerRelief, rebuildRelief } from "./relief.js";
+import { registerStorm, rebuildStorm } from "./storm.js";
+import { registerTracks, rebuildTracks, clearTracks } from "./tracks.js";
+import { onScreen, registerResize } from "./tiles.js";
 
 // 🔥 Wild Canvas. Область сцены с поведением «Эффект Wild Canvas» (fx.js)
 // оживает: поверх картинки ложится меш с шейдером эффекта. Меш живёт в
@@ -97,6 +101,12 @@ Hooks.once("init", () => {
   registerAmbience();
   // Сугробы при снеге и мокрый пол при дожде (см. weather.js).
   registerWeather();
+  // Ямы, бугры и глубина налитого — картинка Картографа (см. relief.js).
+  registerRelief();
+  // Следы на снегу, песке и в грязи (см. tracks.js).
+  registerTracks();
+  // Шум дождя и метели, молнии и гром (см. storm.js).
+  registerStorm();
   // Норы там, где токен зарылся (см. burrow.js).
   registerBurrows();
   // Шаги по поверхностям: разметка, области, сетка Картографа (см. steps.js).
@@ -150,7 +160,7 @@ Hooks.once("init", () => {
 
 Hooks.once("ready", () => {
   settleFlow().catch((err) => console.warn(`${MODULE_ID} | could not move the old flow settings to regions`, err));
-  game.modules.get(MODULE_ID).api = { rebuildMachines, rebuildHover, rebuildAfloat, rebuildMotion, motionStatus, rebuildScuppers, rebuildChimneys, rebuildSpeakers, speakerSource, rebuild, rebuildWind, rebuildParticles, rebuildWeather, rebuildBlaze, clearBurrows, surfaceUnder, status, sounding, EFFECTS, rift: riftApi, openRing, closeRing };
+  game.modules.get(MODULE_ID).api = { rebuildMachines, rebuildHover, rebuildAfloat, rebuildMotion, motionStatus, rebuildScuppers, rebuildChimneys, rebuildSpeakers, speakerSource, rebuild, rebuildWind, rebuildParticles, rebuildWeather, rebuildBlaze, clearBurrows, clearTracks, surfaceUnder, status, sounding, EFFECTS, rift: riftApi, openRing, closeRing };
   Hooks.callAll("hubRegisterTile", {
     moduleId: MODULE_ID,
     title: loc("Title"),
@@ -163,7 +173,7 @@ Hooks.once("ready", () => {
 
 /** Собрать заново всё, что модуль рисует. */
 function redraw() {
-  const all = [rebuild, rebuildWind, rebuildParticles, rebuildClouds, rebuildWeather, drawGuide, drawBurrows, rebuildBlaze, rebuildMachines, rebuildHover, rebuildAfloat, rebuildShadows, rebuildMotion, rebuildChimneys, () => rebuildScuppers(true), rebuildSpeakers, rebuildRoofs];
+  const all = [rebuild, rebuildWind, rebuildParticles, rebuildClouds, rebuildRelief, rebuildWeather, rebuildStorm, drawGuide, rebuildTracks, drawBurrows, rebuildBlaze, rebuildMachines, rebuildHover, rebuildAfloat, rebuildShadows, rebuildMotion, rebuildChimneys, () => rebuildScuppers(true), rebuildSpeakers, rebuildRoofs];
   for (const build of all) build();
 }
 
@@ -500,23 +510,6 @@ function kindle(zone) {
 const GLOWING = new Set(["lava", "fire", RIFT, "neon"]);
 /** Эффекты, что смотрят на картинку пола под собой. */
 const MAPPED = new Set(["water", "lava"]);
-
-/**
- * Картинка пола уровня: текстура фона, как она лежит на сцене (сдвиг, размер, поворот,
- * отражение) и её оттенок. Нет фона (Boundless, сцена без картинки) или не загружен —
- * `uHasMap` 0, шейдер обходится без неё.
- */
-function floorUniforms(level) {
-  const uUpper = isUpper(level) ? 1 : 0;
-  const mesh = floorPicture(level);
-  if (!mesh) return { uMap: PIXI.Texture.EMPTY, uMapMat: new PIXI.Matrix(), uMapTint: new Float32Array([1, 1, 1]), uHasMap: 0, uUpper };
-  const tex = mesh.texture;
-  mesh.transform.updateLocalTransform();
-  // Точка сцены → точка меша → доля картинки.
-  const uMapMat = mesh.transform.localTransform.clone().invert()
-    .scale(1 / (tex.orig?.width ?? tex.width), 1 / (tex.orig?.height ?? tex.height)).translate(mesh.anchor.x, mesh.anchor.y);
-  return { uMap: tex, uMapMat, uMapTint: new Float32Array(new PIXI.Color(mesh.tint).toRgbArray()), uHasMap: 1, uUpper };
-}
 
 /** Темнота сцены сейчас: 0 — день, 1 — ночь. */
 function darkness() {

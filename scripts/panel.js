@@ -45,10 +45,10 @@ const CARDS = [
 const HIDDEN = ["flow", "current", "drift"];
 
 /** Переключатели этого компьютера — полоса внизу окна. */
-const SWITCHES = ["enabled", "ambience", "footsteps", "groundWeather", "objectShadows"];
+const SWITCHES = ["enabled", "ambience", "footsteps", "groundWeather", "weatherSound", "lightning", "objectShadows"];
 
 /** Вкладка «Сцена»: общее для всех эффектов. Всё, что не попало никуда, — тоже сюда. */
-const SCENE = { Look: ["strength", "speed", "tokenSplash"], Trees: ["treeWind", "treeWindDirection", "treeParticles"], Ring: ["timeFormat"] };
+const SCENE = { Look: ["strength", "speed", "tokenSplash", "tracks"], Trees: ["treeWind", "treeWindDirection", "treeParticles"], Ring: ["timeFormat"] };
 
 /** Забрать настройки модуля из общего окна настроек: зовётся в конце init. */
 export function takeSettings() {

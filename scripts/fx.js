@@ -26,6 +26,7 @@ export const LOOKS = [SPEED, ...Object.values(PARAMS).flat()].filter((l, i, all)
 export const LOOK_EFFECTS = Object.fromEntries(LOOKS.map(({ key }) => [key,
   key === SPEED.key ? EFFECTS : Object.entries(PARAMS).filter(([, list]) => list.some((p) => p.key === key)).map(([e]) => e)]));
 LOOK_EFFECTS.relief = LOOK_EFFECTS.rise = [HEIGHT];
+LOOK_EFFECTS.depth = ["water", "swamp"];
 
 /* ------------------------------ Типы поведений ------------------------------ */
 
@@ -55,6 +56,8 @@ class EffectBehaviorData extends foundry.data.regionBehaviors.RegionBehaviorType
       choices: Object.fromEntries(["height", "slope", "abyss"].map((c) => [c, `BLM.Choice.relief.${c}`]))
     });
     schema.rise = new NumberField({ required: true, nullable: false, min: -6, max: 6, step: 0.25, initial: 1.5, label: "BLM.Param.rise", hint: "BLM.Param.riseHint" });
+    // Глубина в единицах сцены; 0 или пусто — не знаем, токен в такой воде выглядит как в луже.
+    schema.depth = new NumberField({ required: true, nullable: true, min: 0, max: 40, step: 0.5, initial: 0, label: "BLM.Param.depth", hint: "BLM.Param.depthHint" });
     // Номер записи у звучащих эффектов или "off"; список строит окно (ambience.js).
     schema.sound = new StringField({ required: true, blank: false, initial: "0", label: "BLM.Sound.Label" });
     schema.volume = new NumberField({ required: true, nullable: false, min: 0, max: 2, step: 0.05, initial: 1, label: "BLM.Volume.Label", hint: "BLM.Volume.Hint" });

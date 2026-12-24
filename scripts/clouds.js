@@ -96,7 +96,7 @@ function flags() {
 }
 
 /** Этаж под землёй: есть этажи выше, а пол ниже нуля. Неба там нет. */
-function cellar() {
+export function cellar() {
   const level = canvas.level;
   return !!level && level.elevation.base < 0 && canvas.scene.levels.some((l) => isUpper(l) && l.elevation.base >= 0);
 }

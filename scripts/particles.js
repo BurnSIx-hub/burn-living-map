@@ -18,6 +18,7 @@ import { wind } from "./wind.js";
 import { VERT300, TOKEN_FIRE } from "./shaders.js";
 import { simTime } from "./clock.js";
 import { effectsOf, hasEffect, watchEffects } from "./fx.js";
+import { depthFor, emerge, plunge } from "./depths.js";
 import { opt } from "./settings.js";
 import { watchTiles } from "./tiles.js";
 
@@ -392,7 +393,7 @@ function clearParticles() {
 
 /** Забыть, кто где стоял, и погасить пламя на токенах. */
 function dryAll() {
-  for (const w of walkers.values()) quench(w);
+  for (const w of walkers.values()) leave(w);
   walkers.clear();
 }
 
@@ -402,10 +403,10 @@ const SURFACES = ["cut", ...WET];
 function surfacesOf(scene) {
   const list = [];
   for (const region of scene?.regions ?? []) {
-    const own = effectsOf(region).map((s) => s.effect).filter((e) => SURFACES.includes(e));
+    const own = effectsOf(region).filter((s) => SURFACES.includes(s.effect));
     if (!own.length) continue;
-    const effect = own.includes("cut") ? "cut" : own[0];
-    list.push({ region, effect: effect === "waterfall" || effect === "fountain" ? "water" : effect });
+    const { effect, f } = own.find((s) => s.effect === "cut") ?? own[0];
+    list.push({ region, f, effect: effect === "waterfall" || effect === "fountain" ? "water" : effect });
   }
   return list.sort((a, b) => (b.effect === "cut") - (a.effect === "cut"));
 }
@@ -414,10 +415,13 @@ function surfacesOf(scene) {
  * Что под точкой: эффект области «Wild Canvas» (вода, болото, лава, огонь) или
  * null — земля. Вырез (мост) сверху — тоже земля. Считаются области уровня `level`.
  */
-export function surfaceAt(x, y, level = canvas.level?.id, scene = canvas.scene) {
-  for (const { region, effect } of scene === canvas.scene ? (surfaces ??= surfacesOf(scene)) : surfacesOf(scene)) {
-    if (level && !region.includedInLevel(level)) continue;
-    if (region.polygonTree?.testPoint({ x, y })) return effect === "cut" ? null : effect;
+export const surfaceAt = (x, y, level, scene) => spotAt(x, y, level, scene)?.effect ?? null;
+
+/** То же вместе с полями области: `{ effect, f }`. */
+function spotAt(x, y, level = canvas.level?.id, scene = canvas.scene) {
+  for (const spot of scene === canvas.scene ? (surfaces ??= surfacesOf(scene)) : surfacesOf(scene)) {
+    if (level && !spot.region.includedInLevel(level)) continue;
+    if (spot.region.polygonTree?.testPoint({ x, y })) return spot.effect === "cut" ? null : spot;
   }
   return null;
 }
@@ -954,6 +958,12 @@ function torch(rx, ry) {
   }
 }
 
+/** Токен больше не наш: ни огня, ни воды на нём. */
+function leave(w) {
+  quench(w);
+  emerge(w);
+}
+
 function quench(w) {
   if (w.fire?.mesh && !w.fire.mesh.destroyed) w.fire.mesh.destroy({ children: true });
   w.fire = null;
@@ -1116,15 +1126,14 @@ function wade(dt, grid, view) {
   const floor = canvas.level?.elevation.base ?? 0;
   for (const token of canvas.tokens?.placeables ?? []) {
     if (!token.visible || token.destroyed) continue;
-    // Летящий над водой не мокнет.
-    if ((token.document.elevation ?? 0) - floor > 1) continue;
     // Брызги ложатся на пол этажа, что на экране, — токены других этажей не в счёт.
     const level = token.document.level;
     if (level && canvas.level && level !== canvas.level.id) continue;
     seen.add(token.id);
     const c = token.center;
     const r = Math.max(token.w, token.h) / 2;
-    const here = surfaceAt(c.x, c.y);
+    // Летящий над водой не мокнет.
+    const spot = (token.document.elevation ?? 0) - floor > 1 ? null : spotAt(c.x, c.y), here = spot?.effect ?? null;
     const w = walkers.get(token.id);
     // Первый взгляд на токен (загрузка сцены) — без всплеска: он там уже стоял.
     if (!w) {
@@ -1133,12 +1142,14 @@ function wade(dt, grid, view) {
     }
     // За экраном не плещет и не горит; место запоминаем, чтобы на виду не было ложного всплеска.
     if (c.x < view.l || c.x > view.r || c.y < view.t || c.y > view.b) {
-      quench(w);
+      leave(w);
+      w.sink = undefined;
       w.surface = here;
       w.x = c.x;
       w.y = c.y;
       continue;
     }
+    plunge(w, token, here === "water" || here === "swamp" ? depthFor(token, c.x, c.y, spot.f) : 0, here === "swamp", dt);
     blazeToken(w, token, c, here === "lava" || here === "fire", dt);
     // У токена те же `mesh` и `visible`, что у кроны: частицы гаснут вместе с ним.
     const src = { tile: token, torch: !!w.fire, ring: fireRing(token) };
@@ -1165,7 +1176,7 @@ function wade(dt, grid, view) {
   }
   for (const [id, w] of walkers) {
     if (seen.has(id)) continue;
-    quench(w);
+    leave(w);
     walkers.delete(id);
   }
 }
@@ -1185,6 +1196,8 @@ export function registerParticles() {
   Hooks.on("canvasReady", () => rebuildParticles());
   Hooks.on("canvasTearDown", () => clearParticles());
   for (const hook of ["createWall", "updateWall", "deleteWall"]) Hooks.on(hook, () => { walls = null; });
+  // Ползунок (глубина) меняет поля поведения, а список держит прежние.
+  for (const hook of ["updateRegion", "updateRegionBehavior"]) Hooks.on(hook, () => { surfaces = null; });
   // Появилась или пропала вода — токенам есть или нечего плескать; летящие листья не трогаем.
   watchEffects(SURFACES, () => {
     surfaces = null;

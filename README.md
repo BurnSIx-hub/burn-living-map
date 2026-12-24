@@ -91,7 +91,12 @@ Time, weather and clouds are saved to the scene, and the wind is shared by all s
 Snow and rain fall on their own (Foundry scene weather); the module adds what they leave on the floor:
 
 - **snow, blizzard** — snow drifts up here and there: heaped in lumps or drawn out in long streaks along the wind, with a dusting around. No two drifts are alike, and every scene has its own pattern and its own wind. Drifts grow slowly, and melt just as slowly once the snow is turned off; a blizzard brings more snow and stronger streaks. Snow does not cling to cliffs: the rock face stays bare, with a bank at its foot. The module knows cliffs by scene walls that block movement but let sight and light through;
-- **rain, downpour** — the floor gets wet: puddles faintly reflect the sky, raindrops make rings, small splashes on the wet ground.
+- **rain, downpour** — the floor gets wet: puddles faintly reflect the sky, raindrops make rings, small splashes on the wet ground;
+- **storm** — lightning and thunder. The farther the lightning, the later and duller the thunder; a stronger storm brings more of both. Under a roof the flashes barely show.
+
+**Relief.** On a Kartograf map with relief, water first gathers at the bottom of pits and ruts and grows towards their edges, then dries from the edges to the bottom. Snow fills pits sooner and thicker and is blown off humps.
+
+**Sound.** Everyone hears rain, blizzard and thunder: muffled under a roof. In a "Suppress Weather" region only a dull distant thunder gets through. Volume follows the "Environment" slider and the weather strength. Turn it off for yourself with "Weather sounds" and "Lightning"; Foundry's photosensitive mode also removes the flashes and keeps the thunder.
 
 **Height.** The module finds cliffs by scene walls on its own. If there are no walls or it got one wrong, outline the top edge of the cliff, hill or pit with a region that has the "Height" effect: pick the "Height" card in the Wild Canvas window and press "Draw region". A window opens, and while it is open the cliff face is highlighted orange on the map and the snow bank blue.
 
@@ -113,6 +118,18 @@ under roofs, and a door icon under an opaque roof is hidden from everyone, the G
 Doors in outer walls stay visible. On the Walls layer all icons show.
 Only the opaque part of the picture is revealed: the clear corners of a tent, the notch of an
 L-shaped roof and an open courtyard stay in fog. The `outline` flag sets a contour of your own.
+
+## Depth
+
+In deep water the token is covered from its edges, with foam along the waterline, and in the deepest places it swims: only the face stays above. This follows the token's size: a human wades where a goblin already swims. The name, bars and status icons stay above the water. Flying tokens and tokens on a bridge stay dry, murky swamp hides more, lava and fire are unchanged.
+
+Kartograf maps carry the depth. On your own map, set the "Depth" field of a water or swamp region, in scene units; 0 means ripples and splashes only.
+
+## Tracks
+
+Tokens leave tracks on snow, sand and mud, and in snow drifted up by the weather, even over grass. The size follows the token. Tracks last half an hour; rain and snowfall wipe them in a few minutes. Flying, burrowing and teleported tokens leave none. A player sees tracks wherever their token is looking, even if it never saw who walked there. Only the GM sees the tracks of a hidden token.
+
+Tracks are stored in the scene (the `tracks` flag, written by the GM's client). To erase them, open the scene window, "Environment" tab, "Tracks". The "Token tracks" setting turns them off for the whole world.
 
 ## Burrows
 
@@ -152,16 +169,18 @@ When a token walks, everyone hears footsteps on what it steps on. The surface is
 3. **The floor of a Kartograf map**: on export it writes the `surfaces` flag to the scene — a letter per square, from the top floor layer (a road over a room floor, a room floor over terrain). Nothing to mark.
 4. Otherwise silence: other maps without marking are not guessed.
 
-A flying token (above 1 foot over the floor of its level or "Fly"), a burrowing one and a teleported one make no steps. Only the GM hears a hidden token walk. Walking (square by square) and running (dragging over several squares) have different paces. There are no own recordings of grass, sand and snow yet: grass and sand sound like earth, snow like gravel. Turn it off for yourself with the "Footsteps" setting; volume is the "Environment" slider.
+A flying token (above 1 foot over the floor of its level or "Fly"), a burrowing one and a teleported one make no steps. Only the GM hears a hidden token walk. The pace is a calm walk, not one step per square. Steps come from the side of the screen where the token walks, and fade the farther it is from the middle. Turn it off for yourself with the "Footsteps" setting; volume is the "Environment" slider.
 
 Moved here from the "Location Misc" module (formerly footstep-sounds). The behaviour is now `burn-living-map.surface`, declared in `module.json`: Foundry 14 did not accept the old `footstep-sounds.surfaceType`, and no world had regions with it.
 
 ### Footstep sound credits
 
 - Stone, gravel, metal: [Footsteps on different surfaces](https://opengameart.org/content/footsteps-on-different-surfaces), congusbongus (CC BY 3.0; stone — swuing, gravel — Ali_6868 CC0, metal — Eelke)
-- Earth, wood: [Different steps on wood, stone, leaves, gravel and mud](https://opengameart.org/content/different-steps-on-wood-stone-leaves-gravel-and-mud) (CC0)
+- Earth (also heard on grass), wood: [Different steps on wood, stone, leaves, gravel and mud](https://opengameart.org/content/different-steps-on-wood-stone-leaves-gravel-and-mud) (CC0)
 - Creaky wood: [100 CC0 metal and wood SFX](https://opengameart.org/content/100-cc0-metal-and-wood-sfx) (CC0); wood variants — [100 CC0 SFX #2](https://opengameart.org/content/100-cc0-sfx-2) (CC0)
 - Water and mud — cut and mixed from Freesound recordings: "SPLASH.wav" — petenice, CC0, <https://freesound.org/s/9508/>; "footstepswetgrass.WAV" — stomachache, CC0, <https://freesound.org/s/48248/>; "walk-mud01.wav" — JanKoehl, CC BY 4.0, <https://freesound.org/s/85604/>; "Water slosh spashing-9.wav" — AGFX, CC BY 4.0, <https://freesound.org/s/20439/>
+- Sand — mixed from "Soft sand steps", 200221-WeanBekker, CC0, <https://freesound.org/s/543714/>, [Fantozzi's Footsteps](https://opengameart.org/content/fantozzis-footsteps-grasssand-stone), Fantozzi (CC0), and the thump of the snow steps below
+- Snow — [42 Snow and Gravel Footsteps](https://opengameart.org/content/42-snow-and-gravel-footsteps), Corsica_S, cut by Iwan Gabovitch (CC0)
 - Burning ground — synthesised on the fly (`scripts/steps-synth.js`), no files.
 
 ## Settings
@@ -170,7 +189,7 @@ All module settings live in their own window, not in the game settings. With Bur
 
 - **Effects** — a card for every effect with a picture of it. Pick one: on the right are its sliders (the default look for all such regions) and a **Draw region** button — outline a spot with the region polygon tool and it comes to life at once, no region window needed. A search field filters the cards; a badge shows how many regions of that effect the scene has.
 - **Scene** — what applies to all effects: strength, speed, splashes, wind in the crowns, falling leaves.
-- **Bottom bar** — switches for this computer: Wild Canvas on or off (for a weak computer), place sounds, footsteps, weather on the ground, object shadows.
+- **Bottom bar** — switches for this computer: Wild Canvas on or off (for a weak computer), place sounds, footsteps, weather on the ground, weather sounds, lightning, object shadows.
 
 A user who may not change world settings sees only the Scene tab with their own effect strength, and the switches.
 
@@ -226,6 +245,17 @@ The same list, with the fonts and images, is in [NOTICE.md](NOTICE.md).
 - `swamp-april.mp3` — "swamp April SHORT NL 01 130416_00.wav", klankbeeld, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), <https://freesound.org/s/193032/>
 - `fire-campfire.mp3` — "campfire_01.wav", matucha, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), <https://freesound.org/s/170247/>
 - `fire-bonfire.mp3` — "Nighttime Bonfire 2", samararaine, [CC0](https://creativecommons.org/publicdomain/zero/1.0/), <https://freesound.org/s/187079/>
+
+Weather sounds (`sounds/weather/`), trimmed, low rumble and harsh highs reduced:
+
+- `rain.mp3` — "Rain Loop 1", richwise, [CC0](https://creativecommons.org/publicdomain/zero/1.0/), <https://freesound.org/s/584945/>
+- `rain-heavy.mp3` — "Heavy Rain Long", presidentevil4zombie, [CC0](https://creativecommons.org/publicdomain/zero/1.0/), <https://freesound.org/s/241196/>; layered into a stereo loop
+- `blizzard.mp3` — "Snowy Wind", codgold2, [CC0](https://creativecommons.org/publicdomain/zero/1.0/), <https://freesound.org/s/792516/>
+- `blizzard.mp3` — "Storm_Boelo_Heavy_Wind_Gusts_Whistling_5", SignatureSoundsOrg, [CC0](https://creativecommons.org/publicdomain/zero/1.0/), <https://freesound.org/s/875997/>; slowed down, laid under the wind as the howl
+- `thunder-near1.mp3` — "Some_Thunders", Samot_Ekschotz, [CC0](https://creativecommons.org/publicdomain/zero/1.0/), <https://freesound.org/s/375999/>
+- `thunder-near2.mp3`, `thunder-near3.mp3`, `thunder-far3.mp3` — "Lightning", johnnydekk, [CC0](https://creativecommons.org/publicdomain/zero/1.0/), <https://freesound.org/s/625354/>
+- `thunder-far1.mp3` — "THUNDER long rumbling - no Rain", BlueDelta, [CC0](https://creativecommons.org/publicdomain/zero/1.0/), <https://freesound.org/s/367702/>
+- `thunder-far2.mp3` — "Booming Thunder in Distance", Fugeni, [CC0](https://creativecommons.org/publicdomain/zero/1.0/), <https://freesound.org/s/559804/>
 
 ### Ring fonts
 

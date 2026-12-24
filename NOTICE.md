@@ -33,6 +33,14 @@ Attribution is required for the CC BY items. Links lead to the original recordin
 | `swamp-april.mp3` | "swamp April SHORT NL 01 130416_00.wav" <https://freesound.org/s/193032/> | klankbeeld | CC BY 4.0 |
 | `fire-campfire.mp3` | "campfire_01.wav" <https://freesound.org/s/170247/> | matucha | CC BY 4.0 |
 | `fire-bonfire.mp3` | "Nighttime Bonfire 2" <https://freesound.org/s/187079/> | samararaine | CC0 |
+| `weather/rain.mp3` | "Rain Loop 1" <https://freesound.org/s/584945/> | richwise | CC0 |
+| `weather/rain-heavy.mp3` | "Heavy Rain Long" <https://freesound.org/s/241196/> | presidentevil4zombie | CC0 |
+| `weather/blizzard.mp3` | "Snowy Wind" <https://freesound.org/s/792516/> | codgold2 | CC0 |
+| `weather/blizzard.mp3` | "Storm_Boelo_Heavy_Wind_Gusts_Whistling_5" <https://freesound.org/s/875997/> | SignatureSoundsOrg | CC0 |
+| `weather/thunder-near1.mp3` | "Some_Thunders" <https://freesound.org/s/375999/> | Samot_Ekschotz | CC0 |
+| `weather/thunder-near2.mp3`, `weather/thunder-near3.mp3`, `weather/thunder-far3.mp3` | "Lightning" <https://freesound.org/s/625354/> | johnnydekk | CC0 |
+| `weather/thunder-far1.mp3` | "THUNDER long rumbling - no Rain" <https://freesound.org/s/367702/> | BlueDelta | CC0 |
+| `weather/thunder-far2.mp3` | "Booming Thunder in Distance" <https://freesound.org/s/559804/> | Fugeni | CC0 |
 
 `station-vent.wav` and `station-core.wav` are synthesized by `tools/station_synth.py`; they contain no recordings.
 
@@ -44,6 +52,8 @@ Licence texts: CC BY 3.0 <https://creativecommons.org/licenses/by/3.0/>, CC BY 4
 - Earth, wood: "Different steps on wood, stone, leaves, gravel and mud" <https://opengameart.org/content/different-steps-on-wood-stone-leaves-gravel-and-mud> (CC0).
 - Creaky wood: "100 CC0 metal and wood SFX" <https://opengameart.org/content/100-cc0-metal-and-wood-sfx> and "100 CC0 SFX #2" <https://opengameart.org/content/100-cc0-sfx-2> (CC0).
 - Water and mud, cut and mixed from Freesound: "SPLASH.wav" by petenice (CC0, <https://freesound.org/s/9508/>); "footstepswetgrass.WAV" by stomachache (CC0, <https://freesound.org/s/48248/>); "walk-mud01.wav" by JanKoehl (CC BY 4.0, <https://freesound.org/s/85604/>); "Water slosh spashing-9.wav" by AGFX (CC BY 4.0, <https://freesound.org/s/20439/>).
+- Sand, mixed from Freesound: "Soft sand steps" by 200221-WeanBekker (CC0, <https://freesound.org/s/543714/>). It also uses "Fantozzi's Footsteps" by Fantozzi (CC0, <https://opengameart.org/content/fantozzis-footsteps-grasssand-stone>). The thump of the foot comes from the snow recordings below.
+- Snow: "42 Snow and Gravel Footsteps" <https://opengameart.org/content/42-snow-and-gravel-footsteps>, Corsica_S, cut by Iwan Gabovitch (CC0).
 - Burning ground is synthesized in code (`scripts/steps-synth.js`), no files.
 
 ## Fonts

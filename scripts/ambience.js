@@ -98,7 +98,7 @@ const broken = new Set();
  * Грузится, когда её впервые слышно, а не при входе на сцену: несжатая запись
  * занимает десятки мегабайт.
  */
-class Bed {
+export class Bed {
   constructor({ file, gain }) {
     this.src = DIR + file;
     this.gain = gain;
@@ -108,6 +108,15 @@ class Bed {
     this.cur = null;
     this.timer = null;
     this.idle = null;
+    /** Срез верхов в герцах: ниже — глуше. `null` — запись как есть. */
+    this.tone = null;
+  }
+
+  /** Сделать глуше или звонче, на ходу. */
+  dull(tone) {
+    this.tone = tone;
+    const node = this.cur?.effects[0];
+    node?.frequency.setTargetAtTime(tone, node.context.currentTime, 0.25);
   }
 
   async #voice(run, fadeIn, first) {
@@ -127,6 +136,7 @@ class Bed {
     broken.delete(this.src);
     // Первый проход — с случайного места: два одинаковых звука на разных сценах не в такт.
     const offset = first ? Math.random() * Math.max(0, s.duration - 2 * XF - 1) : 0;
+    if (this.tone) s.effects = [new BiquadFilterNode(s.context, { type: "lowpass", frequency: this.tone })];
     await s.play({ volume: 0, offset });
     if (this.run !== run) return void s.stop();
     this.cur = s;
@@ -305,12 +315,16 @@ function levelOf({ elevation }) {
   return [...canvas.scene.levels].find(at)?.id ?? canvas.level.id;
 }
 
+/** Чьими ушами слушаем: `{ x, y, level }`; у Мастера без выбранного токена — середина экрана. */
+export function ears(listeners = canvas.sounds.getListenerPositions()) {
+  if (!listeners?.length) listeners = byCamera() ? [{ x: canvas.stage.pivot.x, y: canvas.stage.pivot.y }] : [];
+  return listeners.map((p) => ({ x: p.x, y: p.y, level: levelOf(p) }));
+}
+
 /** Громкость каждой области по ближайшему слушателю: внутри — полная, к `reach` — ноль. */
 function listen(listeners) {
   if (!canvas.ready) return;
-  // Слушать некому (у Мастера не выбран токен) — слышно то, что в середине экрана.
-  if (!listeners?.length) listeners = byCamera() ? [{ x: canvas.stage.pivot.x, y: canvas.stage.pivot.y }] : [];
-  listeners = listeners.map((p) => ({ x: p.x, y: p.y, level: levelOf(p) }));
+  listeners = ears(listeners);
   // Внутри места: его звук, звук сцены — тем тише, чем глубже зашли все слушатели.
   // Громкость места — своей области (у нескольких областей одного звука — самой громкой рядом).
   if (indoors.size) {

@@ -6,7 +6,8 @@
 //     Скалы снег видит по стенам сцены и по областям «Высота»: на обрыве и у края его нет,
 //     у подножия — вал;
 //   дождь (`rain`, `rainStorm`) — пол мокнет: слабые отражения неба в лужах,
-//     круги от капель и мелкие брызги.
+//     круги от капель и мелкие брызги. Знаем рельеф (relief.js) — лужи собираются в низинах
+//     со дна к краям и после дождя сохнут обратно, а снег раньше заносит ямы и сходит с бугров.
 // Под крышами (тайлы, что не пускают погоду, и крыши Boundless), под потолком этажа, в областях
 // ядра «без погоды» и в воде, лаве и болоте ничего нет.
 // Рисует каждый игрок у себя; на полу, под токенами; свет Foundry ложится сверху.
@@ -17,6 +18,7 @@ import { once } from "./clock.js";
 import { floorPicture, isUpper } from "./tiles.js";
 import { boundlessRoofs, boundlessRoofsBaked, onBoundlessRoof } from "./boundless.js";
 import { CUT, effectsOf, FX_TYPE, hasEffect, HEIGHT, onReveal, watchEffects } from "./fx.js";
+import { onRelief, reliefLay } from "./relief.js";
 import { opt, weatherPower } from "./settings.js";
 
 const MODULE_ID = "burn-living-map";
@@ -30,6 +32,8 @@ const MASK_SCALE = 0.125;
 const MASK_MAX = 4096;
 /** Обычный снег, что пошёл при игроке, ложится столько секунд и столько же тает; метель — примерно вдвое дольше. */
 const SNOWFALL = 12;
+/** Лужа в низине при обычном дожде, футы: за сколько секунд набирается и за сколько потом высыхает. */
+const PUDDLE = 1, FILL = 40, DRY_UP = 60;
 
 /** Слои на полу: `{ mesh, frag }` — снег, мокрый пол или оба, пока под дождём тает снег. */
 const layers = [];
@@ -40,6 +44,10 @@ let ticking = false;
 let laid = null;
 /** Как сильно его тянет по ветру: меняется вслед за погодой, а пока снег тает — прежнее. */
 let gust = 1;
+/** Сколько воды собралось, футы: растёт под дождём и сохнет после. Только где известен рельеф; `null` — уже полно. */
+let soak = null;
+/** Какой силы был дождь: лужи после него той же яркости. */
+let poured = 1;
 /** Сцена прошлой сборки: пошёл ли снег при игроке или он пришёл на снежную. */
 let last = null;
 /** Перерисовать маску чуть погодя: ставит `registerWeather`. */
@@ -64,11 +72,12 @@ export function rebuildWeather() {
   if (!on()) return void (last = null);
   const w = canvas.scene?.weather ?? "";
   // Пришёл на снежную сцену — снег уже лежит; включили при игроке — ложится с нуля, сняли — тает.
-  if (last !== canvas.scene.id) laid = null;
+  if (last !== canvas.scene.id) laid = soak = null;
   if (!SNOW[w]) laid ??= 0;
+  if (!RAIN[w]) soak ??= 0;
   last = canvas.scene.id;
   if (SNOW[w] || laid) lay(SNOW_FRAG, GROUND, 0, snowLook());
-  if (RAIN[w]) lay(WET_FRAG, 1, -1, { uHeavy: RAIN[w] });
+  if (RAIN[w] || soak && reliefLay()) lay(WET_FRAG, 1, -1, { uHeavy: RAIN[w] ?? 1, uFull: PUDDLE, uSoak: 0, uFalls: 0 });
   if (!layers.length) return;
   canvas.primary.sortDirty = true;
   if (!ticking) {
@@ -413,14 +422,12 @@ export const drawGuide = once(() => {
 
 /* ------------------------------ Снег ------------------------------ */
 
-const SNOW_FRAG = `#version 300 es
-precision highp float;
-in vec2 vPos;
-out vec4 fragColor;
-uniform sampler2D uMask;
+/** Поле снега: где он сейчас и сколько его. Им же рисуются следы на нём (tracks.js). */
+export const SNOW_FIELD = `
+uniform sampler2D uMask, uRelief;
 uniform vec4 uBounds;
 uniform vec2 uWind;
-uniform float uTime, uGrid, uStrength, uAmount, uGust, uSeed;
+uniform float uTime, uGrid, uAmount, uGust, uSeed, uHasRelief;
 float hash(vec2 p) { p = mod(p, 289.0); p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 // Дробная часть — вычитанием, а не fract: у границы ячейки они округляются по-разному,
 // и в снегу появлялись точки.
@@ -456,6 +463,12 @@ vec3 place(vec2 p) { return texture(uMask, (p * uGrid - uBounds.xy) / uBounds.zw
 float open(vec2 p) { return place(p).r; }
 // Вал у подножия скалы: на самой скале его нет.
 float heap(vec2 p) { vec3 k = place(p); return k.b * (1.0 - k.g); }
+// Ямы и колеи заносит раньше и толще, с макушек бугров снег сдувает.
+float hollow(vec2 p) {
+  if (uHasRelief < 0.5) return 0.0;
+  float k = (texture(uRelief, (p * uGrid - uBounds.xy) / uBounds.zw).g - 0.5) * 4.0;
+  return k > 0.0 ? 0.42 * min(sqrt(k), 1.0) * min(uAmount * 1.6, 1.0) : 0.34 * k;
+}
 // Где сейчас намело: каждое место копит снег и теряет его в свой срок.
 float phase(vec2 i) { float h = hash(i); return 0.5 + 0.5 * sin(uTime * (0.08 + 0.10 * hash(i + 5.7)) + h * 40.0); }
 float gathered(vec2 p) {
@@ -480,6 +493,14 @@ vec3 depth(vec2 q, int n) {
   h.x -= mix(0.82, 0.48, gathered(q * 0.55)) + 0.16 * (noise(q * 0.24 + 140.0) - 0.5) - more * (more < 0.0 ? 0.3 : 0.06);
   return h;
 }
+`;
+
+const SNOW_FRAG = `#version 300 es
+precision highp float;
+in vec2 vPos;
+out vec4 fragColor;
+uniform float uStrength;
+${SNOW_FIELD}
 // Крупинки: в клетке сетки одна, своего размера; чем ближе намёт, тем их больше.
 float grains(vec2 p, float many, float px) {
   vec2 i = floor(p);
@@ -510,7 +531,7 @@ void main() {
   vec2 rise = vec2(heap(at + vec2(0.22, 0)) - heap(at - vec2(0.22, 0)), heap(at + vec2(0, 0.22)) - heap(at - vec2(0, 0.22))) / 0.44;
   // Вал не лента: где по колено, где пусто.
   float full = 0.42 * smoothstep(0.25, 0.75, noise(q * 0.42 + 200.0)) * min(uAmount, 1.1);
-  float lift = full * bank - 0.75 * place(at).g - 0.45 * bare;
+  float lift = full * bank - 0.75 * place(at).g - 0.45 * bare + hollow(at);
   d.x += lift;
   d.yz = d.yz * (1.0 - 0.4 * bank) + W * rise * 0.5 * full;
   if (d.x < -0.3) discard;
@@ -555,9 +576,9 @@ const WET_FRAG = `#version 300 es
 precision highp float;
 in vec2 vPos;
 out vec4 fragColor;
-uniform sampler2D uMask;
+uniform sampler2D uMask, uRelief;
 uniform vec4 uBounds;
-uniform float uTime, uGrid, uStrength, uHeavy;
+uniform float uTime, uGrid, uStrength, uHeavy, uSoak, uFull, uFalls, uHasRelief;
 // По модулю 289, как в shaders.js: время в аргументе за минуты съедало точность.
 float hash(vec2 p) { p = mod(p, 289.0); p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 float noise(vec2 p) {
@@ -586,6 +607,19 @@ void main() {
   float puddle = smoothstep(0.5, 0.56, n);
   float rim = smoothstep(0.46, 0.5, n) * (1.0 - puddle);
   float damp = smoothstep(0.28, 0.5, n);
+  // Знаем рельеф: вода собирается со дна низин к краям, на буграх и склонах не стоит. На ровном —
+  // те же пятна шума, что растут и сохнут вместе с низинами.
+  if (uHasRelief > 0.5) {
+    vec4 land = texture(uRelief, (vPos - uBounds.xy) / uBounds.zw);
+    float share = clamp(uSoak / uFull, 0.0, 1.0), rag = (noise(p * 5.0 + 31.0) - 0.5) * 0.5 + (noise(p * 13.0) - 0.5) * 0.25;
+    float shore = smoothstep(0.38, 0.62, land.a + rag * 0.3), level = uSoak - land.r * 12.75 + rag * min(0.3, uSoak);
+    float pit = smoothstep(0.0, 0.07, level) * shore;
+    float hump = max(0.0, 0.5 - land.g) * 4.0 + land.b * 6.0;
+    n -= 0.2 * smoothstep(0.1, 0.7, hump) + 0.14 * (1.0 - share);
+    puddle = max(smoothstep(0.5, 0.56, n), pit);
+    rim = max(smoothstep(0.46, 0.5, n), smoothstep(-0.12, 0.0, level) * shore) * (1.0 - puddle);
+    damp = max(damp * share, max(puddle, rim));
+  }
   // Отражение неба: медленные светлые и тёмные разводы туч.
   float sky = fbm(p * 0.22 + vec2(t * 0.025, t * 0.012));
   vec3 refl = mix(vec3(0.42, 0.48, 0.56), vec3(0.82, 0.86, 0.92), smoothstep(0.35, 0.7, sky));
@@ -609,12 +643,12 @@ void main() {
     float r = 0.04 + ph * 0.32;
     rings += smoothstep(0.035, 0.0, abs(d - r)) * (1.0 - ph) * step(0.3, h);
   }
-  o.rgb += refl * rings * (puddle * 0.45 + damp * 0.08);
+  o.rgb += refl * rings * (puddle * 0.45 + damp * 0.08) * uFalls;
   // Брызги: короткие светлые точки, на мокром везде.
   vec2 sc = floor(p * 6.0);
   float sh = hash(sc + floor(t * 4.0 * uHeavy));
   vec2 sp = (sc + vec2(hash(sc + 1.1), hash(sc + 2.9))) / 6.0;
-  o.rgb += refl * smoothstep(0.035, 0.0, length(p - sp)) * step(0.9, sh) * 0.3 * damp;
+  o.rgb += refl * smoothstep(0.035, 0.0, length(p - sp)) * step(0.9, sh) * 0.3 * damp * uFalls;
   fragColor = o * min(uStrength, max(1.0, 1.0 / max(o.a, 0.001))) * m;
 }`;
 
@@ -625,7 +659,7 @@ function lay(frag, sortLayer, sort, look) {
   const verts = new Float32Array([r.left, r.top, r.right, r.top, r.right, r.bottom, r.left, r.bottom]);
   const geometry = new PIXI.Geometry().addAttribute("aVertexPosition", verts, 2).addIndex(new Uint16Array([0, 1, 2, 0, 2, 3]));
   const mesh = new PIXI.Mesh(geometry, PIXI.Shader.from(VERT300, frag, {
-    uMask: mask, uBounds: new Float32Array([r.x, r.y, r.width, r.height]),
+    uMask: mask, uRelief: reliefLay() ?? PIXI.Texture.EMPTY, uHasRelief: reliefLay() ? 1 : 0, uBounds: new Float32Array([r.x, r.y, r.width, r.height]),
     uTime: clock(), uGrid: canvas.grid.size, uStrength: 0, uAmount: 0, ...look
   }));
   mesh.name = `${MODULE_ID}.${frag === SNOW_FRAG ? "snow" : "wet"}`;
@@ -675,6 +709,55 @@ function maskRoot(rt, r) {
   return root;
 }
 
+/** Силуэты крыш чёрным: тайлы и меши Boundless. */
+function printRoofs(root, tiles, meshes) {
+  // Место, размер и поворот — из документа тайла, не из меша: в хуке
+  // `updateScene` (Мастер включил дождь) меш стоит ещё в своих координатах
+  // (середина — в половине размера), и лужи выходили в домах.
+  for (const t of tiles) {
+    const m = t.mesh;
+    if (!m.texture?.valid) continue;
+    const d = t.document;
+    const sp = root.addChild(new PIXI.Sprite(m.texture));
+    sp.anchor.set(d.texture?.anchorX ?? 0.5, d.texture?.anchorY ?? 0.5);
+    sp.position.set(d.x, d.y);
+    sp.width = d.width;
+    sp.height = d.height;
+    if ((d.texture?.scaleX ?? 1) < 0) sp.scale.x *= -1;
+    if ((d.texture?.scaleY ?? 1) < 0) sp.scale.y *= -1;
+    sp.angle = d.rotation ?? 0;
+    sp.tint = 0x000000;
+  }
+  for (const m of meshes) {
+    if (!m.texture?.valid) continue;
+    const sp = root.addChild(new PIXI.Sprite(m.texture));
+    sp.anchor.copyFrom(m.anchor);
+    sp.position.copyFrom(m.position);
+    sp.scale.copyFrom(m.scale);
+    sp.rotation = m.rotation;
+    sp.tint = 0x000000;
+  }
+}
+
+/**
+ * Комнаты, что сейчас видны изнутри: красное — под потолком или в области «без погоды», если
+ * крыша сверху не нарисована. Таких нет или Boundless показывает карту издали — `null`.
+ */
+export function paintRooms(old) {
+  const rooms = [...ceilings(), ...sheltered()];
+  if (!rooms.length || boundlessRoofsBaked()) {
+    old?.destroy(true);
+    return null;
+  }
+  const r = canvas.dimensions.sceneRect, rt = old ?? blankMask(r), root = maskRoot(rt, r);
+  const drawn = (m) => m.visible && !m.occluded;
+  fill(root, rooms, 0xff0000);
+  printRoofs(root, roofs().filter((t) => drawn(t.mesh)), meshRoofs().filter(drawn));
+  canvas.app.renderer.render(root, { renderTexture: rt, clear: true });
+  root.destroy({ children: true });
+  return rt;
+}
+
 /** Красный — куда падает снег или дождь; крыши, потолки и вода, лава, болото этого этажа — чёрные. Зелёный и синий — скалы и валы. */
 function paintMask(rt, r) {
   const root = maskRoot(rt, r);
@@ -705,32 +788,7 @@ function paintMask(rt, r) {
   flatten(root, list.filter((land) => land.relief === "slope").map((land) => land.region));
   paintLedges(root, cell, list);
   flatten(root, bridges);
-  // Место, размер и поворот — из документа тайла, не из меша: в хуке
-  // `updateScene` (Мастер включил дождь) меш стоит ещё в своих координатах
-  // (середина — в половине размера), и лужи выходили в домах.
-  for (const t of cover.tiles) {
-    const m = t.mesh;
-    if (!m.texture?.valid) continue;
-    const d = t.document;
-    const sp = root.addChild(new PIXI.Sprite(m.texture));
-    sp.anchor.set(d.texture?.anchorX ?? 0.5, d.texture?.anchorY ?? 0.5);
-    sp.position.set(d.x, d.y);
-    sp.width = d.width;
-    sp.height = d.height;
-    if ((d.texture?.scaleX ?? 1) < 0) sp.scale.x *= -1;
-    if ((d.texture?.scaleY ?? 1) < 0) sp.scale.y *= -1;
-    sp.angle = d.rotation ?? 0;
-    sp.tint = 0x000000;
-  }
-  for (const m of cover.meshes) {
-    if (!m.texture?.valid) continue;
-    const sp = root.addChild(new PIXI.Sprite(m.texture));
-    sp.anchor.copyFrom(m.anchor);
-    sp.position.copyFrom(m.position);
-    sp.scale.copyFrom(m.scale);
-    sp.rotation = m.rotation;
-    sp.tint = 0x000000;
-  }
+  printRoofs(root, cover.tiles, cover.meshes);
   fill(root, cover.regions, 0x000000);
   canvas.app.renderer.render(root, { renderTexture: rt, clear: true });
   root.destroy({ children: true });
@@ -741,7 +799,7 @@ function paintMask(rt, r) {
 
 function tick() {
   // Издали Boundless рисует крыши прямо в карте, под погодой: лужи и снег легли бы на них.
-  const baked = boundlessRoofsBaked(), power = opt("strength") * weatherPower();
+  const baked = boundlessRoofsBaked(), power = opt("strength") * weatherPower(), dt = Math.min(canvas.app.ticker.deltaMS / 1000, 0.1);
   for (const { mesh, frag } of [...layers]) {
     if (mesh.destroyed) continue;
     const ready = built(VERT300, frag), u = mesh.shader.uniforms;
@@ -749,10 +807,9 @@ function tick() {
     if (!ready) continue;
     u.uTime = clock();
     if (frag === WET_FRAG) {
-      u.uStrength = power;
+      gather(u, dt, power);
       continue;
     }
-    const dt = Math.min(canvas.app.ticker.deltaMS / 1000, 0.1);
     const snow = SNOW[canvas.scene.weather] ?? 0, step = dt / SNOWFALL;
     const toward = (from, to) => from + Math.max(-step, Math.min(step, to - from));
     if (snow) gust = laid ? toward(gust, snow) : snow;
@@ -762,15 +819,52 @@ function tick() {
     u.uAmount = laid;
     u.uStrength = Math.min(1, u.uAmount * 6);
     // Снег сняли, и он дотаял.
-    if (!laid && !snow) melted();
+    if (!laid && !snow) gone(SNOW_FRAG);
   }
 }
 
-function melted() {
-  const i = layers.findIndex((layer) => layer.frag === SNOW_FRAG);
+/** Лужи: под дождём прибывают, после него сохнут. Без рельефа — как есть, пока идёт дождь. */
+function gather(u, dt, power) {
+  const rain = RAIN[canvas.scene.weather] ?? 0, want = PUDDLE * rain * Math.min(1, power);
+  soak = soak === null ? want : soak < want ? Math.min(want, soak + dt * rain * PUDDLE / FILL) : Math.max(want, soak - dt * PUDDLE / DRY_UP);
+  u.uSoak = soak;
+  u.uFalls = rain ? 1 : 0;
+  // Дождь кончился: вид луж прежний, они только мельчают и под конец сходят на нет.
+  if (rain) poured = weatherPower();
+  u.uStrength = opt("strength") * poured * (rain ? 1 : Math.min(1, soak * 8));
+  if (!soak && !rain) gone(WET_FRAG);
+}
+
+/** Снег дотаял или лужи высохли: слой больше не нужен. */
+function gone(frag) {
+  const i = layers.findIndex((layer) => layer.frag === frag);
   layers.splice(i, 1)[0].mesh.destroy();
   if (!layers.length) clearWeather();
 }
+
+/** Снег на экране: значения его шейдера; снега нет или он ещё не готов — `null`. */
+export function snowNow() {
+  const layer = layers.find(({ mesh, frag }) => frag === SNOW_FRAG && !mesh.destroyed && mesh.visible);
+  return layer?.mesh.shader.uniforms ?? null;
+}
+
+/** Маска «куда падает» (красный — открытое небо); без погоды на земле — `null`. */
+export const skyMask = () => mask;
+
+/**
+ * Что над точкой этого этажа: "open" — небо, "roof" — крыша или потолок, "calm" — погоды здесь
+ * нет вовсе (область «без погоды»).
+ */
+export function skyOver(p) {
+  const within = (region) => region.polygonTree?.testPoint(p);
+  if (sheltered().some(within)) return "calm";
+  const over = (mesh) => mesh.containsCanvasPoint?.(p, 0.5);
+  if (roofs().some((t) => over(t.mesh)) || meshRoofs().some(over) || ceilings().some(within)) return "roof";
+  return "open";
+}
+
+/** Сколько в нынешней погоде снега, метели, дождя или грозы; 0 — сухо. */
+export const fallNow = () => (SNOW[canvas.scene?.weather] ?? RAIN[canvas.scene?.weather] ?? 0) * weatherPower();
 
 /* ------------------------------ Настройки ------------------------------ */
 
@@ -811,6 +905,7 @@ export function registerWeather() {
       if (doc.parent === canvas.scene && (hook !== "updateWall" || EDGE.some((k) => k in changes))) again();
     });
   }
+  onRelief(() => { if (canvas.ready) rebuildWeather(); });
   watchEffects([...DRY, HEIGHT, CUT], () => {
     drawGuide();
     again();

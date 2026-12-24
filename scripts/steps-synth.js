@@ -61,15 +61,15 @@ export const SYNTH = new Set(Object.keys(VOICES));
  * Сыграть шаг. `entry` — первый шаг в эту поверхность: громче и дольше.
  * `ctx`/`out` для проверки без Foundry; по умолчанию — окружение Foundry.
  */
-export function playSynth(surface, { rate = 1, entry = false, ctx = game.audio?.environment, out = ctx?.gainNode } = {}) {
+export function playSynth(surface, { entry = false, volume = 1, pan = 0, ctx = game.audio?.environment, out = ctx?.gainNode } = {}) {
   const voice = VOICES[surface];
   if (!voice || !ctx || !out) return;
   // Контекст спит, пока игрок не кликнул по странице: тогда звук всё равно не услышать.
   if (ctx.state === "suspended" && !(ctx instanceof OfflineAudioContext)) return;
   const bus = ctx.createGain();
   // Синтез тише записей: подтянуто до громкости файловых шагов (пик ~0,5–0,8).
-  bus.gain.value = 2.2 * 1.6 * (rate > 1 ? 0.9 : 1);
-  bus.connect(out);
+  bus.gain.value = 2.2 * 1.6 * volume;
+  bus.connect(new StereoPannerNode(ctx, { pan })).connect(out);
   voice(ctx, bus, ctx.currentTime + 0.01, entry);
   setTimeout(() => bus.disconnect(), 2500);
 }

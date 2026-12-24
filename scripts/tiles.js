@@ -99,6 +99,8 @@ export function registerResize() {
       if (f.scupperSize) own.scupperSize = to(f.scupperSize * k);
       if (!foundry.utils.isEmpty(own)) foundry.utils.mergeObject(data, { flags: { [MODULE_ID]: own } });
     }
+    // Следы недолгие: проще стереть, чем переносить.
+    if (scene.flags?.[MODULE_ID]?.tracks) foundry.utils.setProperty(changed, `flags.${MODULE_ID}.tracks`, _del);
     const pits = scene.flags?.[MODULE_ID]?.burrows;
     if (pits?.length && !changed.flags?.[MODULE_ID]?.burrows) {
       foundry.utils.setProperty(changed, `flags.${MODULE_ID}.burrows`, pits.map((b) => { const [x, y] = at([b.x, b.y]); return { ...b, x: Math.round(x), y: Math.round(y) }; }));
