@@ -48,7 +48,11 @@ void main() {
   vec4 own = texture2D(uSampler, vTextureCoord + wave * 0.045 * uGrid * under / length(uWorld[0].xy) * inputSize.zw);
   if (own.a < 0.004) { gl_FragColor = own; return; }
   vec3 water = uWater;
-  if (uHasMap > 0.5) water = texture2D(uMap, (uMapMat * vec3(at + wave * 0.16 * uGrid, 1.0)).xy).rgb * uMapTint;
+  if (uHasMap > 0.5) {
+    // Где карта прозрачна — свой цвет воды.
+    vec4 map = texture2D(uMap, (uMapMat * vec3(at + wave * 0.16 * uGrid, 1.0)).xy);
+    water = map.rgb * uMapTint + uWater * (1.0 - map.a);
+  }
   // Блики: тонкая светлая сетка, как на дне.
   float net = abs(noise(cell * 3.4 + vec2(t * 0.22, -t * 0.13)) - noise(cell * 3.4 + vec2(-t * 0.17, t * 0.20) + 19.0));
   water += (1.0 - uMurk) * 0.10 * smoothstep(0.10, 0.0, net);
@@ -109,7 +113,7 @@ export function plunge(w, token, depth, murky, dt) {
   u.uHalf[0] = token.w / 2;
   u.uHalf[1] = token.h / 2;
   u.uGrid = canvas.grid.size;
-  w.water.filter.floor?.update(u, mesh, c);
+  if (mesh.renderable) w.water.filter.floor?.update(u, mesh, c);
   u.uSink = w.sink;
   u.uMurk = w.murk ?? 0;
   u.uWater.set(w.murk ? SWAMP : WATER);

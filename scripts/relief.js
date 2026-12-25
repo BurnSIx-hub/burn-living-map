@@ -100,11 +100,13 @@ void main() {
   vec2 e = 0.15 * uCell;
   float steep = length(vec2(land(p + vec2(e.x, 0)) - land(p - vec2(e.x, 0)), land(p + vec2(0, e.y)) - land(p - vec2(0, e.y)))) / 0.3;
   // Высота над дном низины — и чуть за её краем, взятая у соседей; сам край скруглён. Иначе берег
-  // полной лужи шёл бы по точкам картинки: ступеньками и прямыми.
+  // полной лужи шёл бы по точкам картинки: ступеньками и прямыми. На огромной карте точек на клетку
+  // меньше восьми — скругляем уже, чтобы не стереть колеи.
   ivec2 at = ivec2(p * vec2(textureSize(uSrc, 0))), top = textureSize(uSrc, 0) - 1;
+  float tight = 0.35 * pow(max(1.0, 8.0 / (uCell.x * float(top.x + 1))), 2.0);
   float low = 0.0, sum = 0.0, all = 0.0, own = texelFetch(uSrc, clamp(at, ivec2(0), top), 0).b;
   for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) {
-    float b = texelFetch(uSrc, clamp(at + ivec2(x, y), ivec2(0), top), 0).b, w = exp(-0.35 * float(x * x + y * y));
+    float b = texelFetch(uSrc, clamp(at + ivec2(x, y), ivec2(0), top), 0).b, w = exp(-tight * float(x * x + y * y));
     all += w;
     if (b > 0.0) {
       low += w * (1.0 - b);

@@ -20,12 +20,13 @@ export function floorUniforms(level) {
   return { uMap: tex, uMapMat, uMapTint: new Float32Array(new PIXI.Color(mesh.tint).toRgbArray()), uHasMap: 1, uUpper };
 }
 
-/** Куски пола Boundless, что сейчас на экране, снизу вверх: пол этажа и то, что видно сквозь него. */
-function boundlessPieces(level) {
-  const B = globalThis.Boundless, top = level?.elevation?.base ?? 0;
+/** Видимые куски пола Boundless в квадрате, снизу вверх: пол этажа и то, что видно сквозь него. */
+function boundlessPieces(level, left, top, side) {
+  const B = globalThis.Boundless, floor = level?.elevation?.base ?? 0;
   if (!B?.active || !canvas.scene?.flags?.boundless?.enabled) return [];
   return [...(B.tilesByKey?.values() ?? [])]
-    .filter(({ channel, mesh: m }) => channel !== "fg" && m && !m.destroyed && m.visible && m.texture?.valid && m.elevation <= top)
+    .filter(({ channel, mesh: m, x0, y0, sizePx }) => x0 < left + side && x0 + sizePx > left && y0 < top + side && y0 + sizePx > top
+      && channel !== "fg" && m && !m.destroyed && m.visible && m.texture?.valid && m.elevation <= floor)
     .sort((a, b) => a.mesh.elevation - b.mesh.elevation || a.mesh.sort - b.mesh.sort);
 }
 
@@ -41,9 +42,9 @@ export class FloorUnder {
   update(u, mesh, { x, y }) {
     const step = canvas.grid.size / 2, half = (Math.ceil(Math.hypot(mesh.width, mesh.height) / 2 / step) + 1) * step;
     const left = Math.round(x / step) * step - half, top = Math.round(y / step) * step - half, side = half * 2;
-    const under = boundlessPieces(canvas.level).filter((e) => e.x0 < left + side && e.x0 + e.sizePx > left && e.y0 < top + side && e.y0 + e.sizePx > top);
+    const under = boundlessPieces(canvas.level, left, top, side);
     if (!under.length) return;
-    const key = [left, top, side, ...under.map((e) => `${e.key}:${e.mesh.texture.baseTexture.uid}`)].join();
+    const key = [left, top, side, ...under.map((e) => `${e.key}:${e.mesh.texture.baseTexture.uid}:${e.mesh.tint}`)].join();
     if (key === this.#key) return;
     this.#key = key;
     const px = Math.min(512, Math.ceil(side)), scale = px / side;
