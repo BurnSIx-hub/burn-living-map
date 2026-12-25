@@ -153,11 +153,44 @@ function put(mesh, { base, by }) {
   return { x: mesh.position.x, y: mesh.position.y, r: mesh.rotation, sx: mesh.scale.x, sy: mesh.scale.y };
 }
 
+/**
+ * Покачивание — не переезд. Foundry на любой сдвиг меша ищет его по всему дереву поиска сцены и
+ * вставляет заново: на карте в тысячи предметов лес на ветру стоил миллисекунды каждый кадр.
+ * Дереву говорим, только когда меш ушёл от записанного места на полклетки, сменил размер или
+ * появился; сами границы у меша всегда точные, искать по ним это не мешает.
+ */
+export function steady(mesh) {
+  if (Object.hasOwn(mesh, "_onCanvasBoundsUpdate") || !mesh._onCanvasBoundsUpdate) return;
+  let known = null;
+  mesh._onCanvasBoundsUpdate = function () {
+    const b = this.canvasBounds, near = canvas.grid.size / 2;
+    if (known && known.width > 0 === b.width > 0 && known.height > 0 === b.height > 0
+      && ["left", "right", "top", "bottom"].every((side) => Math.abs(known[side] - b[side]) < near)) return;
+    known = b.clone();
+    Object.getPrototypeOf(this)._onCanvasBoundsUpdate.call(this);
+  };
+  // Убрали со сцены — из дерева он вычеркнут: вернётся — записать заново.
+  mesh.once("removed", unsteady, mesh);
+}
+
+function unsteady() {
+  settled(this);
+}
+
+/** Меш больше не качаем: дерево поиска запишет, где он встал. */
+export function settled(mesh) {
+  if (!Object.hasOwn(mesh, "_onCanvasBoundsUpdate")) return;
+  delete mesh._onCanvasBoundsUpdate;
+  mesh.off("removed", unsteady, mesh);
+  mesh._onCanvasBoundsUpdate();
+}
+
 /** Где меш стоит без сдвигов: `{ x, y, r, sx, sy }`. */
 export const standing = (mesh) => poseOf(mesh).base;
 
 /** Сдвинуть меш от его места: `who` — кто двигает, `by` — `{ x, y, turn, grow }`. */
 export function shift(mesh, who, by) {
+  steady(mesh);
   const p = poseOf(mesh);
   p.by.set(who, by);
   p.set = put(mesh, p);
@@ -169,7 +202,9 @@ export function unshift(mesh, who) {
   const p = poseOf(mesh);
   p.by.delete(who);
   p.set = put(mesh, p);
-  if (!p.by.size) poses.delete(mesh);
+  if (p.by.size) return;
+  poses.delete(mesh);
+  settled(mesh);
 }
 
 /* ------------------------------ Пол этажа ------------------------------ */

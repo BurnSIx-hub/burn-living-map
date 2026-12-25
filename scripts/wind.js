@@ -16,7 +16,7 @@
 // гамаки ходят в такт, каждый чуть со своей задержкой; ветра под палубой нет.
 
 import { simTime } from "./clock.js";
-import { watchTiles } from "./tiles.js";
+import { settled, steady, watchTiles } from "./tiles.js";
 import { opt } from "./settings.js";
 
 const MODULE_ID = "burn-living-map";
@@ -264,6 +264,7 @@ function swayRope(r, t, force, dx, dy, gust, grid) {
 function rest(tile) {
   const mesh = tile.mesh;
   if (!mesh || mesh.destroyed) return;
+  settled(mesh);
   // Меш Boundless уже отдан другому тайлу: его место ставит Boundless, перекос — наш.
   if (tile.owns && !tile.owns()) return mesh.skew.set(0, 0);
   const s = tile.document.shape ?? tile.document;
@@ -299,6 +300,7 @@ function sway() {
   for (const { tile, phase, amp } of trees.values()) {
     const mesh = tile.mesh;
     if (!mesh || mesh.destroyed) continue;
+    steady(mesh);
     const doc = tile.document, s = doc.shape ?? doc;
     swayCrown(mesh, s.x, s.y, s.rotation ?? doc.rotation, phase, Math.max(doc.width, doc.height), amp, t, force, dx, dy, gust, grid);
   }
