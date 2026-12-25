@@ -98,6 +98,8 @@ Snow and rain fall on their own (Foundry scene weather); the module adds what th
 
 **Sound.** Everyone hears rain, blizzard and thunder: muffled under a roof. In a "Suppress Weather" region only a dull distant thunder gets through. Volume follows the "Environment" slider and the weather strength. Turn it off for yourself with "Weather sounds" and "Lightning"; Foundry's photosensitive mode also removes the flashes and keeps the thunder.
 
+**Objects.** Snow covers the ground, paths and rugs but lies under objects: carts, crates, bushes. The module tells ground from objects by itself, also for FA Nexus tiles and Boundless maps. If it got a tile wrong, pick "covers the tile" or "lies under the tile" in the tile window, "Appearance" tab, "🔥 Snow".
+
 **Height.** The module finds cliffs by scene walls on its own. If there are no walls or it got one wrong, outline the top edge of the cliff, hill or pit with a region that has the "Height" effect: pick the "Height" card in the Wild Canvas window and press "Draw region". A window opens, and while it is open the cliff face is highlighted orange on the map and the snow bank blue.
 
 - **High ground or pit** — height in grid spaces: above zero is higher than the ground, below zero is a pit. The cliff face lies on the lower side and is as wide as the drop. Regions can sit side by side and on top of each other: terraces of the same height have no cliff between them, and a smaller region lies on top of a larger one.

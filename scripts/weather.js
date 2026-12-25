@@ -698,25 +698,36 @@ function lay(frag, sortLayer, sort, look) {
 /** Снегу — его место в стопке тайлов: над землёй, под предметами. */
 function restack(snow) {
   const { sheet: place, over } = snowBed(floorHere());
-  put(snow, place?.sortLayer ?? GROUND, place?.sort ?? 0);
-  const here = new Set(over.map(({ tile }) => tile.id));
-  for (const [id, { tile }] of patches) if (!here.has(id) || canvas.tiles.get(id) !== tile) dropPatch(id);
+  put(snow, snow.elevation, place?.sortLayer ?? GROUND, place?.sort ?? 0);
+  const here = new Map(over.map(({ tile }) => [tile.id, tile]));
+  for (const [id, { tile }] of patches) if (here.get(id) !== tile) dropPatch(id);
   let left = AT_ONCE;
-  for (const { tile, sort } of over) {
+  for (const { tile, sort, tied } of over) {
     const from = drawnFrom(tile);
     let patch = patches.get(tile.id);
     if (patch?.from !== from) {
-      if (!left--) return;
+      if (!left) continue;
+      left--;
       dropPatch(tile.id);
       patches.set(tile.id, patch = patchOn(tile, from, snow));
     }
-    patch.mesh.elevation = tile.mesh.elevation;
-    put(patch.mesh, tile.mesh.sortLayer, sort);
+    put(patch.mesh, tile.mesh.elevation, tile.mesh.sortLayer, sort);
+    if (tied) follow(patch.mesh, tile.mesh);
   }
 }
 
-function put(mesh, sortLayer, sort) {
-  if (mesh.sortLayer === sortLayer && mesh.sort === sort) return;
+/** Сортировка одна на нескольких: кусок — в стопке сразу за своей землёй, пересортировка его не сдвинет. */
+function follow(mesh, ground) {
+  const stack = canvas.primary;
+  if (stack.sortDirty) stack.sortChildren();
+  mesh.zIndex = ground.zIndex;
+  const at = stack.children.indexOf(ground), now = stack.children.indexOf(mesh);
+  if (now !== at + 1) stack.setChildIndex(mesh, now < at ? at : at + 1);
+}
+
+function put(mesh, elevation, sortLayer, sort) {
+  if (mesh.elevation === elevation && mesh.sortLayer === sortLayer && mesh.sort === sort) return;
+  mesh.elevation = elevation;
   mesh.sortLayer = sortLayer;
   mesh.sort = sort;
   canvas.primary.sortDirty = true;

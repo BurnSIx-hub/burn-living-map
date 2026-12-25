@@ -104,11 +104,16 @@ function asTile(key, vt, B) {
   return {
     id: `${PREFIX}t:${key}`, mesh, boundless: true, owns,
     get visible() { return owns(); },
+    get bounds() {
+      const sw = w * Math.abs(Number(s.scaleX) || 1), sh = h * Math.abs(Number(s.scaleY) || 1);
+      return PIXI.Rectangle.fromRotation(x - sw / 2, y - sh / 2, sw, sh, Math.toRadians(Number(s.rot) || 0));
+    },
     open: openedBy(B, mesh),
     document: {
       x, y, width: w, height: h, rotation: Number(s.rot) || 0,
       elevation: Number.isFinite(s.elevation) ? s.elevation : mesh.elevation,
-      texture: { src: s.src ?? "", anchorX: 0.5, anchorY: 0.5, scaleX: Number(s.scaleX) < 0 ? -1 : 1 },
+      texture: { src: s.src ?? "", anchorX: 0.5, anchorY: 0.5, scaleX: Number(s.scaleX) < 0 ? -1 : 1, scaleY: 1 },
+      restrictions: { weather: !!s.restrictsWeather },
       flags: s.flags ?? {}
     }
   };
@@ -229,6 +234,17 @@ export function boundlessRoofs() {
   const houses = [...(B?.activeOverlays?.values() ?? [])].map((ov) => ov.roofMesh);
   const tiles = [...(B?.activeVirtualTiles?.values() ?? [])].filter((vt) => vt.tSpec?.restrictsWeather).map((vt) => vt.mesh);
   return [...houses, ...tiles].filter((m) => m && !m.destroyed);
+}
+
+/** Тайлы карты, что стоят сейчас, — под видом тайлов Foundry; без Boundless — пусто. */
+export function boundlessTiles() {
+  const B = boundless(), tiles = [];
+  for (const [key, vt] of B?.activeVirtualTiles ?? []) {
+    tileInfo(key, vt, B);
+    const tile = known.get(vt)?.tile;
+    if (tile?.visible) tiles.push(tile);
+  }
+  return tiles;
 }
 
 /** Карта отдалена: крыши этого этажа Boundless снял, они нарисованы в самой карте. */

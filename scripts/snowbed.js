@@ -7,6 +7,12 @@
 //
 // Порядок берём с мешей, а не из документов: FA Nexus раскладывает свои тайлы по-своему.
 
+import { afloatOf } from "./afloat.js";
+import { boundlessTiles } from "./boundless.js";
+import { hoverOf } from "./hover.js";
+import { machineOf } from "./machines.js";
+import { railOf, slewOf } from "./motion.js";
+import { shadowOf } from "./shadows.js";
 import { seenAlpha } from "./tiles.js";
 
 const MODULE_ID = "burn-living-map";
@@ -17,9 +23,13 @@ const WIDE = 12;
 /** Силуэт земли — не больше стольких точек по стороне. */
 const COVER_MAX = 1024;
 /** Папки с тем, что лежит плашмя (названия — как у Forgotten Adventures). */
-const FLAT = /(^|[/_ ])(textures?|overlays?|rugs|carpets|tracks|floors?|paths?)([/_ ][^/]*)?\//i;
-/** Дорожкой рисуют и то, что стоит. */
-const STANDS = /fence|railing|wall|palisade|hedge|rope|chain/i;
+const FLAT = /(^|[/_ ])(rugs|carpets|tracks|floors|flooring|floor_(?:inlays|breaks)|paths?)([/_ ][^/]*)?\//i;
+/** Папки, где земля лежит вперемешку с мелочью: земля там — от стольких клеток. */
+const MIXED = /(^|[/_ ])(textures?|overlays?)([/_ ][^/]*)?\//i, SMALL = 3;
+/** В тех же папках и дорожками рисуют и то, что стоит. */
+const STANDS = /fence|railing|wall|palisade|hedge|rope|chain|cart|wagon/i;
+/** Части зданий и россыпи FA Nexus: рамка у них большая, а внутри — предметы. */
+const BUILT = ["building", "buildingDoorFrame", "buildingSills", "buildingWindowSill", "assetScatter"];
 
 /** Что решил Мастер: "bury" — засыпает, "clear" — не ложится, "" — модуль решает сам. */
 const choice = (doc) => {
@@ -27,15 +37,30 @@ const choice = (doc) => {
   return v === "bury" || v === "clear" ? v : "";
 };
 
+/** Тайл уезжает со своего места: снегу на нём не удержаться. */
+const travels = (doc) => !!(railOf(doc) || slewOf(doc));
+
+/** Тайл качается на месте или работает, как техника: сам по себе он не земля. */
+function sways(doc) {
+  const f = doc.flags?.[MODULE_ID] ?? {};
+  return Number(f.wind) > 0 || !!f.sock || !!f.swing || hoverOf(doc) > 0 || afloatOf(doc) > 0 || !!machineOf(doc);
+}
+
 /** Лежит ли тайл плашмя, как земля. */
 function flat(doc) {
+  if (travels(doc)) return false;
   const own = choice(doc);
   if (own) return own === "bury";
-  const f = doc.flags?.["fa-nexus"] ?? {}, src = doc.texture?.src ?? "";
+  if (sways(doc)) return false;
+  const f = doc.flags?.["fa-nexus"] ?? {}, cell = canvas.grid.size, least = Math.min(doc.width, doc.height);
+  // Три ближайшие папки: дальше — уже название набора, а не то, что в нём лежит.
+  const src = (doc.texture?.src ?? "").replaceAll("%20", " ").split("/").slice(-4).join("/");
   if (f.maskedTiling || f.buildingFill || f.flattened) return true;
+  if (BUILT.some((key) => f[key])) return false;
   if (f.pathsV2 || f.pathV2 || f.path) return !STANDS.test(src) && !doc.parent?.walls.some((w) => w.flags?.["fa-nexus"]?.pathWall?.tileId === doc.id);
-  if (FLAT.test(src)) return !STANDS.test(src.split("/").pop());
-  return Math.min(doc.width, doc.height) >= WIDE * canvas.grid.size;
+  if (FLAT.test(src) || least >= SMALL * cell && MIXED.test(src)) return !STANDS.test(src.split("/").pop());
+  // Большое, но с тенью — туша или корабль, а не земля.
+  return least >= WIDE * cell && !shadowOf(doc);
 }
 
 /** Решённое про тайлы: спрашиваем часто, а меняется оно только с правкой тайла. */
@@ -44,11 +69,12 @@ const isFlat = (doc) => known.get(doc) ?? (known.set(doc, flat(doc)), known.get(
 
 /**
  * Где лежать снегу этажа: `sheet` — место общего листа `{ sortLayer, sort }` или `null`, если
- * предметов нет; `over` — земля выше предметов: `[{ tile, sort }]`, снизу вверх.
+ * предметов нет; `over` — земля выше предметов: `[{ tile, sort, tied }]`, снизу вверх. `tied` —
+ * ту же сортировку делит другой тайл: место куска решает порядок в стопке.
  */
 export function snowBed(floor) {
   const list = [], roof = canvas.level?.elevation.top ?? Infinity;
-  for (const tile of canvas.tiles?.placeables ?? []) {
+  for (const tile of [...(canvas.tiles?.placeables ?? []), ...boundlessTiles()]) {
     const mesh = tile.mesh, doc = tile.document;
     // Под крышами снега нет и так.
     if (!mesh || mesh.destroyed || !mesh.visible || !tile.visible || mesh.sortLayer !== TILES || mesh.elevation < floor || mesh.elevation >= roof && mesh.elevation > floor || doc.restrictions?.weather) continue;
@@ -64,7 +90,7 @@ export function snowBed(floor) {
   let top = low;
   for (const c of shades) if (c.elevation === floor && c.sort > ground && c.sort < top) top = c.sort;
   const sheet = low === Infinity ? null : { sortLayer: TILES, sort: ground === -Infinity ? top - 1 : ground + (top - ground) / 4 };
-  const over = list.filter((t) => t.flat && (t.elevation === floor ? t.sort > low : choice(t.tile.document) === "bury"));
+  const over = list.filter((t) => t.flat && (t.elevation === floor ? t.sort >= low : choice(t.tile.document) === "bury"));
   if (!over.length) return { sheet, over };
   over.sort((a, b) => a.elevation - b.elevation || a.sort - b.sort);
   // Кусок снега — между своей землёй и тем, что над ней.
@@ -74,8 +100,10 @@ export function snowBed(floor) {
     sheet,
     over: over.map(({ tile, elevation, sort }) => {
       while (i < all.length && (all[i].elevation < elevation || all[i].elevation === elevation && all[i].sort <= sort)) i++;
+      const twin = all[i - 2];
+      if (twin?.elevation === elevation && twin.sort === sort) return { tile, sort, tied: true };
       const next = all[i]?.elevation === elevation ? all[i].sort : sort + 1;
-      return { tile, sort: sort + (next - sort) / 4 };
+      return { tile, sort: sort + (next - sort) / 4, tied: false };
     })
   };
 }
@@ -97,8 +125,9 @@ export function drawnFrom(tile) {
  * текстуры и дорожки FA Nexus рисует не самим мешем, а тем, что в него вложено, — снимаем и это.
  */
 export function silhouette(tile) {
-  // Поле вокруг — чтобы снег накрыл и самый край.
-  const { x, y, width, height } = tile.bounds.clone().pad(4), mesh = tile.mesh, renderer = canvas.app.renderer;
+  // Поле вокруг — чтобы снег накрыл и самый край; растянутая картинка выходит за рамку тайла.
+  const { scaleX, scaleY } = tile.document.texture, more = Math.max(1, Math.abs(scaleX), Math.abs(scaleY)) - 1, frame = tile.bounds;
+  const { x, y, width, height } = frame.clone().pad(4 + more * frame.width / 2, 4 + more * frame.height / 2), mesh = tile.mesh, renderer = canvas.app.renderer;
   const k = Math.min(1, COVER_MAX / Math.max(width, height));
   const rt = PIXI.RenderTexture.create({ width: Math.max(2, Math.ceil(width * k)), height: Math.max(2, Math.ceil(height * k)), scaleMode: PIXI.SCALE_MODES.LINEAR });
   const sx = rt.width / width, sy = rt.height / height, root = new PIXI.Container();
@@ -129,6 +158,8 @@ export const groundSeen = (tile) => !!tile.mesh && !tile.mesh.destroyed && tile.
 /* ------------------------------ Окно тайла ------------------------------ */
 
 Hooks.on("updateTile", (doc) => known.delete(doc));
+// Сменилась клетка сцены — сменилась и мерка.
+Hooks.on("canvasReady", () => { known = new WeakMap(); });
 // Стена вдоль дорожки FA Nexus — это забор: появляется и пропадает она отдельно от тайла.
 for (const hook of ["createWall", "deleteWall"]) Hooks.on(hook, (doc) => { if (doc.flags?.["fa-nexus"]?.pathWall) known = new WeakMap(); });
 
