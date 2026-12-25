@@ -9,7 +9,7 @@
 // полоски и значки Foundry рисует отдельно, выше, их вода не закрывает. Документ не меняется.
 
 import { pouredAt } from "./relief.js";
-import { floorUniforms } from "./floor.js";
+import { FloorUnder, floorUniforms } from "./floor.js";
 import { simTime } from "./clock.js";
 import { opt } from "./settings.js";
 
@@ -72,6 +72,8 @@ class WaterOverToken extends PIXI.Filter {
       uSink: 0, uMurk: 0, uTime: 0, uGrid: 100, uPower: 1, ...floorUniforms(canvas.level)
     });
     this.resolution = canvas.app.renderer.resolution;
+    /** Своя картинка пола — когда у этажа её нет (Boundless). */
+    this.floor = this.uniforms.uHasMap ? null : new FloorUnder();
   }
 
   apply(manager, input, output, clear) {
@@ -107,6 +109,7 @@ export function plunge(w, token, depth, murky, dt) {
   u.uHalf[0] = token.w / 2;
   u.uHalf[1] = token.h / 2;
   u.uGrid = canvas.grid.size;
+  w.water.filter.floor?.update(u, mesh, c);
   u.uSink = w.sink;
   u.uMurk = w.murk ?? 0;
   u.uWater.set(w.murk ? SWAMP : WATER);
@@ -124,5 +127,6 @@ export function emerge(w) {
     const rest = mesh.filters.filter((f) => f !== filter);
     mesh.filters = rest.length ? rest : null;
   }
+  filter.floor?.destroy();
   filter.destroy?.();
 }

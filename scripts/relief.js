@@ -22,7 +22,7 @@ const waiting = [];
 /** Звать `then`, когда рельеф загрузился, сменился или пропал. */
 export const onRelief = (then) => waiting.push(then);
 
-/** Картинка рельефа для шейдеров: R — высота над дном низины, G — ямка или бугор, B — крутизна, A — низина ли это. Нет — `null`. */
+/** Картинка рельефа для шейдеров: R — высота над дном низины, G — ямка или бугор, B — крутизна, A — насколько это низина (край — на половине). Нет — `null`. */
 export const reliefLay = () => now?.lay ?? null;
 
 function sourceHere() {
@@ -99,15 +99,19 @@ void main() {
   }
   vec2 e = 0.15 * uCell;
   float steep = length(vec2(land(p + vec2(e.x, 0)) - land(p - vec2(e.x, 0)), land(p + vec2(0, e.y)) - land(p - vec2(0, e.y)))) / 0.3;
-  // Высота над дном низины — и чуть за её краем, взятая у соседей: иначе берег лужи шёл бы ступеньками.
+  // Высота над дном низины — и чуть за её краем, взятая у соседей; сам край скруглён. Иначе берег
+  // полной лужи шёл бы по точкам картинки: ступеньками и прямыми.
   ivec2 at = ivec2(p * vec2(textureSize(uSrc, 0))), top = textureSize(uSrc, 0) - 1;
-  float low = 0.0, sum = 0.0;
-  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
-    float b = texelFetch(uSrc, clamp(at + ivec2(x, y), ivec2(0), top), 0).b, w = b > 0.0 ? (x == 0 && y == 0 ? 1e3 : 1.0) : 0.0;
-    low += w * (1.0 - b);
-    sum += w;
+  float low = 0.0, sum = 0.0, all = 0.0, own = texelFetch(uSrc, clamp(at, ivec2(0), top), 0).b;
+  for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) {
+    float b = texelFetch(uSrc, clamp(at + ivec2(x, y), ivec2(0), top), 0).b, w = exp(-0.35 * float(x * x + y * y));
+    all += w;
+    if (b > 0.0) {
+      low += w * (1.0 - b);
+      sum += w;
+    }
   }
-  fragColor = vec4(sum > 0.0 ? low / sum : 1.0, clamp(0.5 + odd / 4.0, 0.0, 1.0), clamp(steep / 10.0, 0.0, 1.0), sum > 999.0 ? 1.0 : 0.0);
+  fragColor = vec4(own > 0.0 ? 1.0 - own : sum > 0.0 ? low / sum : 1.0, clamp(0.5 + odd / 4.0, 0.0, 1.0), clamp(steep / 10.0, 0.0, 1.0), sum / all);
 }`;
 
 function layOf(texture) {

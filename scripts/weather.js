@@ -610,12 +610,16 @@ void main() {
   // Знаем рельеф: вода собирается со дна низин к краям, на буграх и склонах не стоит. На ровном —
   // те же пятна шума, что растут и сохнут вместе с низинами.
   if (uHasRelief > 0.5) {
-    vec4 land = texture(uRelief, (vPos - uBounds.xy) / uBounds.zw);
+    // Край чуть гуляет: у полной лужи он не повторяет точки картинки.
+    vec2 stray = vec2(noise(p * 3.1 + 5.0) + 0.5 * noise(p * 7.3), noise(p * 3.1 + 47.0) + 0.5 * noise(p * 7.3 + 23.0)) - 0.75;
+    vec4 land = texture(uRelief, ((p + 0.22 * stray) * uGrid - uBounds.xy) / uBounds.zw);
     float share = clamp(uSoak / uFull, 0.0, 1.0), rag = (noise(p * 5.0 + 31.0) - 0.5) * 0.5 + (noise(p * 13.0) - 0.5) * 0.25;
     float shore = smoothstep(0.38, 0.62, land.a + rag * 0.3), level = uSoak - land.r * 12.75 + rag * min(0.3, uSoak);
     float pit = smoothstep(0.0, 0.07, level) * shore;
     float hump = max(0.0, 0.5 - land.g) * 4.0 + land.b * 6.0;
     n -= 0.2 * smoothstep(0.1, 0.7, hump) + 0.14 * (1.0 - share);
+    // В низине выше воды — на полке, на стенке — луж мало: оттуда стекает ко дну.
+    n -= 0.12 * shore * smoothstep(0.0, 0.6, -level);
     puddle = max(smoothstep(0.5, 0.56, n), pit);
     rim = max(smoothstep(0.46, 0.5, n), smoothstep(-0.12, 0.0, level) * shore) * (1.0 - puddle);
     damp = max(damp * share, max(puddle, rim));
