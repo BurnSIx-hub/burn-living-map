@@ -89,7 +89,17 @@ function hash(n) {
   return x - Math.floor(x);
 }
 
-const ARM_DIR = `modules/${MODULE_ID}/assets/machines`;
+// Рука, дрон и дорожка собираются из отдельных деталей. В модуле этих картинок нет: их ищем
+// в папке данных Foundry (Data/wild-canvas-machines/<ключ>/…). Нет папки — предмет стоит как нарисован.
+const PARTS_DIR = "wild-canvas-machines";
+const needsParts = (key) => Boolean(LAYOUTS[key]?.arm || LAYOUTS[key]?.props || LAYOUTS[key]?.belt);
+
+/** Загрузить детали предмета; нет первой — нет и папки, вместо картинок придёт null. */
+async function loadParts(key, names, v) {
+  const src = names.map((n) => `${PARTS_DIR}/${key}/${n}.webp?v=${v}`);
+  if (!(await foundry.utils.srcExists(src[0]))) return src.map(() => null);
+  return Promise.all(src.map(ownTexture));
+}
 // Ключевые кадры руки: [секунда, поворот (рад), вытянута 0..1, хват 0 открыт .. 1 сжат].
 const ARM_KEYS = [
   [0, 0, 0, 0], [1.5, 0, 0.9, 0], [2.3, 0, 0.9, 1], [3.6, 0, 0.1, 1],
@@ -125,7 +135,8 @@ function buildArm(m, key) {
   arm.sh.filters = [new PIXI.BlurFilter(3)];
   m.box.addChild(arm.s.base, arm.sh, arm.rot);
   m.arm = arm;
-  Promise.all(parts.map((n) => ownTexture(`${ARM_DIR}/${key}/${n}.webp?v=4`))).then((tx) => {
+  loadParts(key, parts, 4).then((tx) => {
+    if (m.box.destroyed) return;
     parts.forEach((n, i) => { if (tx[i]) arm.s[n].texture = tx[i]; });
     if (tx[1]) arm.shLo.texture = tx[1];
     if (tx[2]) arm.shUp.texture = tx[2];
@@ -182,7 +193,8 @@ function buildProps(m, key) {
   });
   m.props = pr;
   const names = ["base", ...L.props.map((_, i) => `prop_${i}`)];
-  Promise.all(names.map((n) => ownTexture(`${ARM_DIR}/${key}/${n}.webp?v=1`))).then((tx) => {
+  loadParts(key, names, 1).then((tx) => {
+    if (m.box.destroyed) return;
     if (tx[0]) pr.base.texture = tx[0];
     pr.items.forEach((it, i) => { if (tx[i + 1]) { it.a.texture = tx[i + 1]; it.b.texture = tx[i + 1]; } });
     pr.ready = tx.every(Boolean);
@@ -210,7 +222,7 @@ function buildBelt(m, key) {
   const bl = { ready: false, ts: null, mask: new PIXI.Graphics(), off: 0, v: 0 };
   m.box.addChild(bl.mask);
   m.belt = bl;
-  ownTexture(`${ARM_DIR}/${key}/belt.webp?v=1`).then((tex) => {
+  loadParts(key, ["belt"], 1).then(([tex]) => {
     if (!tex || m.box.destroyed) return;
     bl.ts = new PIXI.TilingSprite(tex, 10, 10);
     bl.ts.mask = bl.mask;
@@ -674,6 +686,8 @@ Hooks.on("renderTileConfig", (app, element) => {
   const set = document.createElement("fieldset");
   set.className = `${MODULE_ID}-machine`;
   // Полная подпись в поле не помещается: в списке название, что движется — в подсказке.
+  // То, чему нужны свои детали, в списке — только если уже выбрано.
+  const keys = Object.keys(LAYOUTS).filter((k) => k === now || !needsParts(k));
   const option = (v) => {
     const full = loc(`Machine.${v || "auto"}`);
     return `<option value="${v}" title="${full}" ${v === now ? "selected" : ""}>${full.split(":")[0]}</option>`;
@@ -683,7 +697,7 @@ Hooks.on("renderTileConfig", (app, element) => {
     <div class="form-group">
       <label>${loc("Machine.Label")}</label>
       <div class="form-fields"><select name="flags.${MODULE_ID}.machine">
-        ${["", OFF, ...Object.keys(LAYOUTS)].map(option).join("")}
+        ${["", OFF, ...keys].map(option).join("")}
       </select></div>
       <p class="hint">${loc("Machine.Hint")}</p>
     </div>`;
