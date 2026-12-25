@@ -10,13 +10,13 @@
 // врага на ходу. Старые следы стираются сами, под дождём и в снегопад — намного быстрее.
 
 import { afoot, footing, legTime } from "./steps.js";
-import { fallNow, skyMask, SNOW_FIELD, snowNow } from "./weather.js";
+import { fallNow, overSnow, skyMask, SNOW_FIELD, snowNow } from "./weather.js";
 import { built } from "./compile.js";
 import { simTime } from "./clock.js";
 import { opt } from "./settings.js";
 
 const MODULE_ID = "burn-living-map";
-/** Над снегом погоды (640), под кругами на воде (650) и токенами (700). */
+/** Под кругами на воде (650) и токенами (700). Лежит снег погоды — следы сразу над ним (см. tick). */
 const LAYER = 641;
 /** На чём остаётся след; `DRIFT` — на снегу, что намела погода, плюс то, что под ним: где снега нет, след на песке и грязи виден. */
 const KINDS = { snow: 0, sand: 1, mud: 2 }, DRIFT = 3;
@@ -346,7 +346,15 @@ function tick() {
   if (!mesh || mesh.destroyed) return;
   mesh.visible = built(VERT, FRAG);
   if (!mesh.visible) return;
-  const u = mesh.shader.uniforms, snow = snowNow(), sky = skyMask();
+  const u = mesh.shader.uniforms, snow = snowNow(), sky = skyMask(), under = overSnow();
+  // Снег опустился под предметы — и следы с ним.
+  const low = under?.sortLayer < LAYER, layer = low ? under.sortLayer : LAYER, sort = low ? under.sort : 0;
+  if (mesh.sortLayer !== layer || mesh.sort !== sort) {
+    mesh.sortLayer = layer;
+    mesh.sort = sort;
+    mesh.zIndex = 1;
+    canvas.primary.sortDirty = true;
+  }
   u.uNow = simTime();
   u.uWash = wash;
   u.uStrength = Math.min(1, opt("strength"));
