@@ -69,5 +69,5 @@ Licence texts: CC BY 3.0 <https://creativecommons.org/licenses/by/3.0/>, CC BY 4
 
 ## Images and animations
 
-- `assets/fire`, `assets/rain`: produced by the author's own simulation and drawing code.
+- `assets/fire`, `assets/rain`, `assets/ice`: produced by the author's own simulation and drawing code.
 - `assets/previews`: pictures of the module's own effects.
